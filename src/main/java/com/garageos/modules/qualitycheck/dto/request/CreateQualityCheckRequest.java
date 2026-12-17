@@ -24,4 +24,10 @@ public class CreateQualityCheckRequest {
 
     private String remarks;
 
+    /**
+     * Fail only (V98, optional): the repair tasks to rework. Null or empty reworks every task that is not
+     * CANCELLED (the behaviour before V98). Ignored on pass.
+     */
+    private java.util.List<Long> reworkRepairTaskIds;
+
 }

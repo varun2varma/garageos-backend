@@ -279,6 +279,39 @@ public class JobCardStatusValidator {
         );
     }
 
+    /**
+     * Backward moves performed ONLY by named, reasoned and audited actions (V97): request-reinspection,
+     * request-estimate-revision, return-to-repair, an approved supplementary estimate and invoice cancellation.
+     * Deliberately kept out of {@link #VALID_TRANSITIONS}: the forward operations (start inspection, prepare
+     * estimate, ...) must keep refusing these moves, because clients rely on that refusal to treat a repeated forward
+     * call as a no-op.
+     */
+    private static final Map<JobCardStatus, Set<JobCardStatus>> ROLLBACK_TRANSITIONS =
+            new EnumMap<>(JobCardStatus.class);
+
+    static {
+        ROLLBACK_TRANSITIONS.put(JobCardStatus.INSPECTION_COMPLETED, EnumSet.of(JobCardStatus.INSPECTION_PENDING));
+        ROLLBACK_TRANSITIONS.put(JobCardStatus.ESTIMATE_PENDING, EnumSet.of(JobCardStatus.INSPECTION_PENDING));
+        ROLLBACK_TRANSITIONS.put(JobCardStatus.WAITING_FOR_APPROVAL,
+                EnumSet.of(JobCardStatus.INSPECTION_PENDING, JobCardStatus.ESTIMATE_PENDING));
+        ROLLBACK_TRANSITIONS.put(JobCardStatus.REPAIR_COMPLETED, EnumSet.of(JobCardStatus.REPAIR_PENDING));
+        ROLLBACK_TRANSITIONS.put(JobCardStatus.QUALITY_CHECK, EnumSet.of(JobCardStatus.REPAIR_PENDING));
+        ROLLBACK_TRANSITIONS.put(JobCardStatus.READY_FOR_INVOICE, EnumSet.of(JobCardStatus.REPAIR_PENDING));
+        ROLLBACK_TRANSITIONS.put(JobCardStatus.INVOICE_GENERATED, EnumSet.of(JobCardStatus.READY_FOR_INVOICE));
+    }
+
+    /** Validates a backward move made by a named rollback action (see {@link #ROLLBACK_TRANSITIONS}). */
+    public void validateRollback(JobCardStatus currentStatus, JobCardStatus targetStatus) {
+
+        Set<JobCardStatus> allowed = ROLLBACK_TRANSITIONS.getOrDefault(
+                currentStatus, EnumSet.noneOf(JobCardStatus.class));
+
+        if (!allowed.contains(targetStatus)) {
+            throw new com.garageos.core.exception.BusinessException(
+                    String.format("This job card cannot go back from %s to %s.", currentStatus, targetStatus));
+        }
+    }
+
     public void validate(JobCardStatus currentStatus,
                          JobCardStatus targetStatus) {
 

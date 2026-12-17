@@ -30,4 +30,7 @@ public class QualityCheckResponse {
 
     private String remarks;
 
+    /** Number of decided attempts so far (V98); 0 before the first pass / fail. */
+    private Integer attemptCount;
+
 }

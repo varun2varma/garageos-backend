@@ -6,6 +6,8 @@ import com.google.firebase.FirebaseApp;
 import com.google.firebase.FirebaseOptions;
 import com.google.firebase.messaging.AndroidConfig;
 import com.google.firebase.messaging.AndroidNotification;
+import com.google.firebase.messaging.ApnsConfig;
+import com.google.firebase.messaging.Aps;
 import com.google.firebase.messaging.FirebaseMessaging;
 import com.google.firebase.messaging.FirebaseMessagingException;
 import com.google.firebase.messaging.MessagingErrorCode;
@@ -54,10 +56,7 @@ public class FirebaseFcmSender implements FcmSender {
 
         try {
 
-            AndroidNotification.Builder androidNotification = AndroidNotification.builder();
-            if (message.androidChannelId() != null) {
-                androidNotification.setChannelId(message.androidChannelId());
-            }
+            FcmPlatformSettings settings = FcmPlatformSettings.forMessage(message);
 
             com.google.firebase.messaging.Message.Builder builder =
                     com.google.firebase.messaging.Message.builder()
@@ -65,13 +64,27 @@ public class FirebaseFcmSender implements FcmSender {
                             .setNotification(Notification.builder()
                                     .setTitle(message.title())
                                     .setBody(message.body())
-                                    .build())
-                            .setAndroidConfig(AndroidConfig.builder()
-                                    .setPriority(message.highPriority()
-                                            ? AndroidConfig.Priority.HIGH
-                                            : AndroidConfig.Priority.NORMAL)
-                                    .setNotification(androidNotification.build())
                                     .build());
+
+            if (settings.attachAndroidConfig()) {
+                AndroidNotification.Builder androidNotification = AndroidNotification.builder();
+                if (settings.androidChannelId() != null) {
+                    androidNotification.setChannelId(settings.androidChannelId());
+                }
+                builder.setAndroidConfig(AndroidConfig.builder()
+                        .setPriority(settings.androidHighPriority()
+                                ? AndroidConfig.Priority.HIGH
+                                : AndroidConfig.Priority.NORMAL)
+                        .setNotification(androidNotification.build())
+                        .build());
+            }
+
+            if (settings.attachApnsConfig()) {
+                builder.setApnsConfig(ApnsConfig.builder()
+                        .putHeader("apns-priority", settings.apnsPriority())
+                        .setAps(Aps.builder().setSound(settings.apsSound()).build())
+                        .build());
+            }
 
             if (message.data() != null) {
                 builder.putAllData(message.data());

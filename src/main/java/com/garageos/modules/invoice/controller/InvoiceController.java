@@ -61,6 +61,20 @@ public class InvoiceController {
     }
 
     /**
+     * The lines billed on this invoice, exactly as snapshotted when it was issued (original estimate plus any
+     * approved supplementary estimates). Read access is the same as GET /invoices/{id} and is enforced in the
+     * service. An empty list means a legacy invoice issued before line snapshots existed.
+     */
+    @GetMapping("/{id}/items")
+    public ResponseEntity<ApiResponse<java.util.List<com.garageos.modules.invoiceitem.dto.response.InvoiceItemResponse>>> getInvoiceItems(
+            @PathVariable Long id) {
+
+        return ApiResponseUtil.success(
+                "Invoice items fetched successfully.",
+                service.getInvoiceItems(id));
+    }
+
+    /**
      * Backend-generated tax-invoice PDF. Authorization (own-garage staff or
      * the owning customer) is enforced in InvoicePdfServiceImpl; branding
      * comes from the invoice's job card garage, never from the caller.
@@ -114,5 +128,32 @@ public class InvoiceController {
         return ApiResponseUtil.success(
                 "Invoice deleted successfully."
         );
+    }
+
+    /**
+     * Cancel an unpaid invoice with a mandatory reason (V99). The invoice is kept as CANCELLED, the job returns to
+     * ready-for-invoice and a replacement can be generated (POST /workflow/{jobCardNumber}/invoice). Paid / partially
+     * paid invoices are refused ("Use a refund or credit note"). Same roles that generate invoices, plus the
+     * Accountant; tenant scope and role are re-checked in the service.
+     */
+    @PostMapping("/{id}/cancel")
+    @PreAuthorize("hasAnyRole('MANAGER', 'SERVICE_ADVISOR', 'OWNER', 'ACCOUNTANT')")
+    public ResponseEntity<ApiResponse<InvoiceResponse>> cancelInvoice(
+            @PathVariable Long id,
+            @jakarta.validation.Valid @RequestBody com.garageos.modules.invoice.dto.request.CancelInvoiceRequest request) {
+
+        return ApiResponseUtil.success(
+                "Invoice cancelled.",
+                service.cancelInvoice(id, request.getReason()));
+    }
+
+    /** Every invoice version of a job card, oldest first (staff of the garage, or its own customer). */
+    @GetMapping("/job-card/{jobCardId}/history")
+    public ResponseEntity<ApiResponse<java.util.List<InvoiceResponse>>> getInvoiceHistory(
+            @PathVariable Long jobCardId) {
+
+        return ApiResponseUtil.success(
+                "Invoice history fetched successfully.",
+                service.getInvoiceHistory(jobCardId));
     }
 }

@@ -23,9 +23,31 @@ public class Invoice extends BaseEntity {
     @Column(nullable = false, unique = true)
     String invoiceNumber;
 
-    @OneToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "estimate_id", nullable = false, unique = true)
+    /**
+     * The job's primary estimate. Many-to-one since V99: a cancelled invoice and its replacement reference the same
+     * estimate (at most one non-cancelled invoice per estimate, enforced by a partial unique index). The invoice
+     * also bills the kept lines of the job's approved supplementary estimates (V97).
+     */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "estimate_id", nullable = false)
     Estimate estimate;
+
+    /** 1 for the first invoice of a job; each replacement after a cancellation counts up (V99). */
+    @Column(name = "version_number", nullable = false)
+    Integer versionNumber = 1;
+
+    /** The cancelled invoice this one replaces (V99). */
+    @Column(name = "replaces_invoice_id")
+    Long replacesInvoiceId;
+
+    @Column(name = "cancel_reason", columnDefinition = "TEXT")
+    String cancelReason;
+
+    @Column(name = "cancelled_at")
+    LocalDateTime cancelledAt;
+
+    @Column(name = "cancelled_by_user_id")
+    Long cancelledByUserId;
 
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)

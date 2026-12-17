@@ -294,8 +294,12 @@ public class ChatServiceImpl implements ChatService {
 
         Long me = principal().getId();
 
-        long lastRead = readStateRepository.findByConversationIdAndUserId(c.getId(), me)
-                .map(ChatReadState::getLastReadMessageId).orElse(0L);
+        Long readCursor = readStateRepository.findByConversationIdAndUserId(c.getId(), me)
+                .map(ChatReadState::getLastReadMessageId)
+                .filter(id -> id > 0)
+                .orElse(null);
+
+        long lastRead = readCursor == null ? 0L : readCursor;
 
         var last = messageRepository.findFirstByConversationIdOrderByIdDesc(c.getId());
 
@@ -306,6 +310,7 @@ public class ChatServiceImpl implements ChatService {
                 .unreadCount(messageRepository.countUnread(c.getId(), lastRead, me))
                 .lastMessageId(last.map(ChatMessage::getId).orElse(null))
                 .lastMessageAt(last.map(ChatMessage::getCreatedAt).orElse(null))
+                .lastReadMessageId(readCursor)
                 .participants(scope.participants().stream()
                         .map(p -> ParticipantResponse.builder()
                                 .userId(p.userId())

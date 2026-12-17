@@ -101,6 +101,11 @@ public class AuthServiceImpl implements AuthService {
 
     private final SecureRandom secureRandom = new SecureRandom();
 
+    /** Field-injected (lazily) so the auth and customer services do not form a constructor cycle. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @org.springframework.context.annotation.Lazy
+    private com.garageos.modules.customer.service.CustomerService customerService;
+
     /** Cannot match any real username (contains a NUL), so authentication fails uniformly. */
     private static final String UNRESOLVED_LOGIN_NAME = "\u0000unresolved";
 
@@ -739,6 +744,18 @@ public class AuthServiceImpl implements AuthService {
         }
 
         userRepository.save(user);
+
+        // Public sign-up is a customer sign-up: activate the customer role atomically (same transaction), so no
+        // role-less account is left behind if anything fails. Business and staff sign-ups keep the plain USER role
+        // until they register a garage or an owner approves them.
+        String accountType = request.getAccountType() == null || request.getAccountType().isBlank()
+                ? "CUSTOMER" : request.getAccountType();
+        if ("CUSTOMER".equals(accountType)) {
+            if (customerService == null) {
+                throw new IllegalStateException("Customer service is not available.");
+            }
+            customerService.activateCustomer(user.getId());
+        }
 
         return RegisterResponse.builder()
 

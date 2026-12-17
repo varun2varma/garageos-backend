@@ -33,4 +33,50 @@ public class InventoryItemResponse {
     private LocalDateTime createdAt;
 
     private LocalDateTime updatedAt;
+
+    // ---- V90 additions (all additive) ----
+
+    /** Same as {@link #quantity}: on the shelf. */
+    private BigDecimal availableQuantity;
+
+    /** Taken for job cards, not yet invoiced. */
+    private BigDecimal inProgressQuantity;
+
+    /** Net quantity consumed by invoiced jobs; detail GET only (null in lists). */
+    private BigDecimal consumedQuantity;
+
+    private boolean hasBarcode;
+
+    /** Only set when {@link #hasBarcode}. */
+    private String barcodeValue;
+
+    private boolean barcodeEnabled;
+
+    /** Relative to /api/v1; only set when {@link #hasBarcode}. */
+    private String barcodeImagePath;
+
+    private boolean hasPhoto;
+
+    /** Relative to /api/v1 (authenticated). */
+    private String photoPath;
+
+    /** Relative to /api/v1 (authenticated). */
+    private String thumbnailPath;
+
+    private Long supplierId;
+
+    private String supplierName;
+
+    private String rackLocation;
+
+    private String category;
+
+    /** Optional link to the central catalog item (V69); lets an estimate line picked from stock carry its catalog identity. */
+    private Long catalogItemId;
+
+    private Long averageUnitCostMinor;
+
+    private Long sellingPriceMinor;
+
+    private String currency;
 }

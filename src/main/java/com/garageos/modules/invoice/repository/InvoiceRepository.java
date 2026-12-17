@@ -23,12 +23,32 @@ public interface InvoiceRepository extends JpaRepository<Invoice, Long> {
 
     boolean existsByEstimateId(Long estimateId);
 
-    Optional<Invoice> findByEstimateJobCardId(Long jobCardId);
+    /** Whether the estimate has a LIVE (non-cancelled) invoice - the V99 replacement rule. */
+    boolean existsByEstimateIdAndInvoiceStatusNot(Long estimateId, com.garageos.core.enums.InvoiceStatus status);
+
+    /** Every invoice of the job card (cancelled ones and their replacements), oldest first. */
+    List<Invoice> findByEstimateJobCardIdOrderByIdAsc(Long jobCardId);
+
+    /**
+     * The job card's LIVE invoice: the latest one that is not cancelled. Since V99 a job card can hold a cancelled
+     * invoice and its replacement; the former derived single-result query would have failed (HTTP 500) with two rows,
+     * and every caller (payment, release, reports, customer views) means the live invoice.
+     */
+    default Optional<Invoice> findByEstimateJobCardId(Long jobCardId) {
+        Invoice live = null;
+        for (Invoice invoice : findByEstimateJobCardIdOrderByIdAsc(jobCardId)) {
+            if (invoice.getInvoiceStatus() != com.garageos.core.enums.InvoiceStatus.CANCELLED) {
+                live = invoice;
+            }
+        }
+        return Optional.ofNullable(live);
+    }
 
     @Query("""
             SELECT COALESCE(SUM(i.grandTotal),0)
             FROM Invoice i
             WHERE i.generatedAt >= :start
+              AND i.invoiceStatus <> com.garageos.core.enums.InvoiceStatus.CANCELLED
             """)
     BigDecimal getTodayRevenue(LocalDateTime start);
 

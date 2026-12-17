@@ -53,4 +53,11 @@ public class CustomerRepairTrackingResponse {
     /** True only when the invoice is fully PAID - the sole condition under which the invoice PDF is issued. */
     private Boolean invoicePdfAvailable;
 
+    /**
+     * Customer-safe "current update" while the job is being redone (additional work to approve, extra quality work,
+     * final re-check, updated invoice). Null when there is nothing beyond the normal progress to say. Never contains
+     * QC remarks, staff names or internal reasons.
+     */
+    private CustomerProgressNote progressNote;
+
 }

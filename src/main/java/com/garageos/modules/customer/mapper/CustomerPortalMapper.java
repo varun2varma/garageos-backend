@@ -39,6 +39,12 @@ public interface CustomerPortalMapper {
             target = "jobCardNumber",
             source = "estimate.jobCard.jobCardNumber"
     )
+    // versionNumber, replacesInvoiceId and cancelledAt map by name; the replacement links need the job's other
+    // invoices and are filled in by CustomerPortalServiceImpl. The cancel reason has no target on purpose.
+    @Mapping(target = "replacesInvoiceNumber", ignore = true)
+    @Mapping(target = "replacedByInvoiceId", ignore = true)
+    @Mapping(target = "replacedByInvoiceNumber", ignore = true)
+    @Mapping(target = "replacedByVersionNumber", ignore = true)
     CustomerInvoiceResponse toInvoice(Invoice invoice);
 
 }

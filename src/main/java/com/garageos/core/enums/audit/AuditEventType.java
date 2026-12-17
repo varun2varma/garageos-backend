@@ -86,5 +86,17 @@ public enum AuditEventType {
     /** Trip evidence was moved into its job card's folder (old and new key, mode and whether the old object was kept in the metadata). */
     TRIP_EVIDENCE_ADOPTED,
     /** Moving trip evidence into its job card's folder failed or found neither object (reason class only; a later run retries). */
-    TRIP_EVIDENCE_ADOPTION_FAILED
+    TRIP_EVIDENCE_ADOPTION_FAILED,
+
+    /** Test-mode settlement: a SIMULATED payout to a garage was recorded (no real money moved; no account number). */
+    PLATFORM_SETTLEMENT_SIMULATED_TRANSFER,
+
+    /** Test-mode settlement: a simulated transfer was refused (failed step-up). */
+    PLATFORM_SETTLEMENT_TRANSFER_REFUSED,
+
+    /** Inventory: an item's barcode was generated, reissued or disabled (action and value in the metadata). */
+    INVENTORY_BARCODE_CHANGED,
+
+    /** Inventory: part of a job card's in-progress usage was returned damaged and written off as wastage. */
+    INVENTORY_PARTS_WASTED
 }

@@ -110,6 +110,16 @@ public class EstimateItemServiceImpl
             throw new BusinessException(
                     "This estimate has already been approved and can no longer be changed.");
         }
+
+        requireNotSuperseded(estimate);
+    }
+
+    /** A superseded version is history: its lines are never edited or re-decided (V97). */
+    private static void requireNotSuperseded(Estimate estimate) {
+        if (estimate.getStatus() == EstimateStatus.SUPERSEDED) {
+            throw new BusinessException(
+                    "This estimate has been replaced by a newer revision and can no longer be changed.");
+        }
     }
 
     /**
@@ -399,6 +409,8 @@ public class EstimateItemServiceImpl
                     "This estimate has already been approved and can no longer be changed.");
         }
 
+        requireNotSuperseded(estimate);
+
         item.setSelected(selected);
 
         item = repository.save(item);
@@ -421,12 +433,20 @@ public class EstimateItemServiceImpl
                     "Estimate items not found for complaint id : " + complaintId);
         }
 
+        // A complaint's lines can sit on several estimates since V97 (the approved original and a supplementary
+        // estimate adding work for the same complaint). The customer's decision applies to the one still awaiting a
+        // decision; with none open, the oldest is used so the usual "already approved" refusal is reported.
+        Long targetEstimateId = decisionTarget(estimateIds);
+
         // Lock first, then read the complaint's lines, so they are the committed state held under the lock.
-        estimateRepository.findByIdForUpdate(estimateIds.get(0))
+        estimateRepository.findByIdForUpdate(targetEstimateId)
                 .orElseThrow(() -> new ResourceNotFoundException(
                         "Estimate items not found for complaint id : " + complaintId));
 
-        List<EstimateItem> items = repository.findByComplaintId(complaintId);
+        List<EstimateItem> items = repository.findByComplaintId(complaintId).stream()
+                .filter(item -> item.getEstimate() != null
+                        && targetEstimateId.equals(item.getEstimate().getId()))
+                .toList();
 
         if (items.isEmpty()) {
             throw new ResourceNotFoundException(
@@ -461,6 +481,8 @@ public class EstimateItemServiceImpl
                     "This estimate has already been approved and can no longer be changed.");
         }
 
+        requireNotSuperseded(estimate);
+
         for (EstimateItem item : items) {
             item.setSelected(selected);
         }
@@ -477,12 +499,18 @@ public class EstimateItemServiceImpl
         // does for every other cancellation path in this codebase.
         if (!selected) {
             repairTaskRepository
-                    .findByJobCardIdAndComplaintId(
+                    .findAllByJobCardIdAndComplaintId(
                             estimate.getJobCard().getId(),
                             complaintId)
+                    .stream()
+                    // A supplementary decision never touches the work the approved original authorised.
+                    .filter(task -> !estimate.isSupplementary()
+                            || (task.getEstimateItem() != null
+                            && task.getEstimateItem().getEstimate() != null
+                            && estimate.getId().equals(task.getEstimateItem().getEstimate().getId())))
                     .filter(task -> task.getStatus() != RepairStatus.COMPLETED
                             && task.getStatus() != RepairStatus.CANCELLED)
-                    .ifPresent(task -> {
+                    .forEach(task -> {
                         task.setStatus(RepairStatus.CANCELLED);
                         repairTaskRepository.save(task);
                     });
@@ -491,4 +519,24 @@ public class EstimateItemServiceImpl
         return items.stream().map(mapper::toResponse).toList();
     }
 
+
+    /** The estimate a customer's complaint-level decision applies to: the newest one still open, else the oldest. */
+    private Long decisionTarget(List<Long> estimateIds) {
+
+        if (estimateIds.size() == 1) {
+            return estimateIds.get(0);
+        }
+
+        Long open = null;
+        for (Estimate e : estimateRepository.findAllById(estimateIds)) {
+            boolean decided = e.getStatus() == EstimateStatus.APPROVED
+                    || e.getStatus() == EstimateStatus.REJECTED
+                    || e.getStatus() == EstimateStatus.SUPERSEDED;
+            if (!decided && (open == null || e.getId() > open)) {
+                open = e.getId();
+            }
+        }
+
+        return open != null ? open : estimateIds.stream().min(Long::compare).orElse(estimateIds.get(0));
+    }
 }

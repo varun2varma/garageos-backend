@@ -43,4 +43,13 @@ public class RegisterRequest {
     @Pattern(regexp = "^$|^[0-9]{4,8}$", message = "Invalid OTP.")
     private String otp;
 
+    /**
+     * What the person is signing up as. CUSTOMER (the default, also when absent): the account is created with the
+     * CUSTOMER role in the same transaction, linked to any customer record a garage already made for this mobile, so
+     * public sign-up never leaves a role-less account. BUSINESS (about to register a garage) and STAFF (about to join a
+     * garage) keep the plain USER role; creating the garage or the owner's approval adds the real role.
+     */
+    @Pattern(regexp = "^$|^(CUSTOMER|BUSINESS|STAFF)$", message = "Invalid account type.")
+    private String accountType;
+
 }

@@ -38,6 +38,11 @@ public interface InvoiceMapper {
     @Mapping(target = "supplierState", ignore = true)
     @Mapping(target = "placeOfSupplyState", ignore = true)
     @Mapping(target = "generatedByUserId", ignore = true)
+    @Mapping(target = "versionNumber", ignore = true)
+    @Mapping(target = "replacesInvoiceId", ignore = true)
+    @Mapping(target = "cancelReason", ignore = true)
+    @Mapping(target = "cancelledAt", ignore = true)
+    @Mapping(target = "cancelledByUserId", ignore = true)
     Invoice toEntity(CreateInvoiceRequest request);
 
     @Mapping(source = "estimate.id", target = "estimateId")
@@ -72,6 +77,11 @@ public interface InvoiceMapper {
     @Mapping(target = "supplierState", ignore = true)
     @Mapping(target = "placeOfSupplyState", ignore = true)
     @Mapping(target = "generatedByUserId", ignore = true)
+    @Mapping(target = "versionNumber", ignore = true)
+    @Mapping(target = "replacesInvoiceId", ignore = true)
+    @Mapping(target = "cancelReason", ignore = true)
+    @Mapping(target = "cancelledAt", ignore = true)
+    @Mapping(target = "cancelledByUserId", ignore = true)
     void updateEntity(
             CreateInvoiceRequest request,
             @MappingTarget Invoice invoice);

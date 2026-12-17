@@ -26,6 +26,12 @@ public interface GarageMembershipService {
             Long userId
     );
 
+    /** As {@link #getMyMemberships(Long)}, plus the user's PENDING join requests when {@code includePending} is true. */
+    List<GarageMembershipResponse> getMyMemberships(
+            Long userId,
+            boolean includePending
+    );
+
     GarageMembershipResponse approveMembership(
             Long membershipId,
             Long ownerId,

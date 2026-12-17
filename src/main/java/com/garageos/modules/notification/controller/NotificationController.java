@@ -25,15 +25,22 @@ public class NotificationController {
 
     private final NotificationService notificationService;
 
+    /**
+     * The caller's notifications, newest first. Optional filters (additive; omitting both returns the whole inbox as
+     * before): {@code category} = comma-separated NotificationCategory names, e.g. {@code ESTIMATE,INVOICE};
+     * {@code unreadOnly=true} = only unread ones.
+     */
     @GetMapping
     public ResponseEntity<ApiResponse<Page<NotificationResponse>>> list(
             @AuthenticationPrincipal GarageUserPrincipal user,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "10") int size) {
+            @RequestParam(defaultValue = "10") int size,
+            @RequestParam(required = false) String category,
+            @RequestParam(defaultValue = "false") boolean unreadOnly) {
 
         return ApiResponseUtil.success(
                 "Notifications fetched successfully.",
-                notificationService.list(user.getId(), page, size));
+                notificationService.list(user.getId(), page, size, category, unreadOnly));
     }
 
     @GetMapping("/unread-count")

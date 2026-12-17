@@ -36,6 +36,9 @@ public class WorkflowResumeResponse {
 
     private List<EstimateItemResponse> estimateItems;
 
+    /** Every estimate of the job card - original, revisions and supplementary - oldest first (V97). */
+    private List<EstimateResponse> estimates;
+
     private List<RepairTaskResponse> repairTasks;
 
     private InvoiceResponse invoice;

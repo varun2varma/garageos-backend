@@ -17,6 +17,7 @@ import com.garageos.modules.estimateitem.dto.response.EstimateItemResponse;
 import com.garageos.modules.estimateitem.service.EstimateItemService;
 import com.garageos.modules.identity.security.principal.GarageUserPrincipal;
 import com.garageos.modules.invoice.dto.response.InvoiceResponse;
+import com.garageos.modules.invoice.entity.Invoice;
 import com.garageos.modules.invoice.repository.InvoiceRepository;
 import com.garageos.modules.jobcard.entity.JobCard;
 import com.garageos.modules.jobcard.repository.JobCardRepository;
@@ -27,6 +28,7 @@ import com.garageos.modules.media.mapper.JobCardMediaMapper;
 import com.garageos.modules.media.repository.JobCardMediaRepository;
 import com.garageos.modules.media.service.MediaContent;
 import com.garageos.modules.media.service.MediaService;
+import com.garageos.modules.qualitycheck.repository.QualityCheckAttemptRepository;
 import com.garageos.modules.vehicle.repository.VehicleRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -67,6 +69,15 @@ public class CustomerPortalServiceImpl
     private final JobCardMediaMapper jobCardMediaMapper;
 
     private final MediaService mediaService;
+
+    private final QualityCheckAttemptRepository qualityCheckAttemptRepository;
+
+    /**
+     * The invoice's own line snapshot (invoice_item). Optional field injection so hand-built test instances keep
+     * working; when absent (or for legacy invoices without a snapshot) the lines are rebuilt from the estimates.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.garageos.modules.invoiceitem.repository.InvoiceItemRepository invoiceItemRepository;
 
     private static final String VISIBILITY_CUSTOMER_VISIBLE = "CUSTOMER_VISIBLE";
 
@@ -159,12 +170,46 @@ public class CustomerPortalServiceImpl
 
         Customer customer = getCurrentCustomer();
 
-        return invoiceRepository
-                .findByEstimateJobCardCustomer(customer)
+        List<Invoice> invoices = invoiceRepository.findByEstimateJobCardCustomer(customer);
+
+        // V99 replacement links, resolved only among this customer's own invoices of the same job card.
+        Map<Long, Invoice> byId = new java.util.HashMap<>();
+        Map<Long, Invoice> replacementOf = new java.util.HashMap<>();
+        for (Invoice invoice : invoices) {
+            byId.put(invoice.getId(), invoice);
+        }
+        for (Invoice invoice : invoices) {
+            Invoice replaced = invoice.getReplacesInvoiceId() == null ? null : byId.get(invoice.getReplacesInvoiceId());
+            if (replaced != null && sameJobCard(replaced, invoice)) {
+                replacementOf.put(replaced.getId(), invoice);
+            }
+        }
+
+        return invoices
                 .stream()
-                .map(mapper::toInvoice)
+                .map(invoice -> {
+                    CustomerInvoiceResponse response = mapper.toInvoice(invoice);
+                    Invoice replaced = invoice.getReplacesInvoiceId() == null
+                            ? null : byId.get(invoice.getReplacesInvoiceId());
+                    if (replaced != null && sameJobCard(replaced, invoice)) {
+                        response.setReplacesInvoiceNumber(replaced.getInvoiceNumber());
+                    }
+                    Invoice replacement = replacementOf.get(invoice.getId());
+                    if (replacement != null) {
+                        response.setReplacedByInvoiceId(replacement.getId());
+                        response.setReplacedByInvoiceNumber(replacement.getInvoiceNumber());
+                        response.setReplacedByVersionNumber(replacement.getVersionNumber());
+                    }
+                    return response;
+                })
                 .toList();
 
+    }
+
+    private static boolean sameJobCard(Invoice a, Invoice b) {
+        return a.getEstimate() != null && b.getEstimate() != null
+                && a.getEstimate().getJobCard() != null && b.getEstimate().getJobCard() != null
+                && java.util.Objects.equals(a.getEstimate().getJobCard().getId(), b.getEstimate().getJobCard().getId());
     }
 
     @Override
@@ -205,16 +250,63 @@ public class CustomerPortalServiceImpl
                         .gst(invoice.getGst())
                         .grandTotal(invoice.getGrandTotal())
                         .remarks(invoice.getRemarks())
+                        .generatedAt(invoice.getGeneratedAt())
+                        // V99 versioning for the customer: whether this document is cancelled / replaced. The
+                        // internal cancel reason (staff text) is deliberately NOT copied.
+                        .versionNumber(invoice.getVersionNumber())
+                        .replacesInvoiceId(invoice.getReplacesInvoiceId())
+                        .cancelledAt(invoice.getCancelledAt())
                         .build();
 
-        // Invoice Source of Truth: only items the customer kept selected
+        // Replacement links, looked up only within this (already ownership-checked) invoice's own job card.
+        String replacesInvoiceNumber = null;
+        Invoice replacedBy = null;
+        for (Invoice other : invoiceRepository.findByEstimateJobCardIdOrderByIdAsc(
+                invoice.getEstimate().getJobCard().getId())) {
+            if (other.getId().equals(invoice.getReplacesInvoiceId())) {
+                replacesInvoiceNumber = other.getInvoiceNumber();
+            }
+            if (invoice.getId().equals(other.getReplacesInvoiceId())) {
+                replacedBy = other;
+            }
+        }
+
+        // Invoice Source of Truth: the lines snapshotted when this invoice was issued, so a cancelled version keeps
+        // its own lines and a replacement shows what it actually bills. Legacy invoices without a snapshot fall back
+        // to the estimate lines below.
+        List<EstimateItemResponse> snapshot = invoiceSnapshotLines(invoice.getId());
+        if (!snapshot.isEmpty()) {
+            return CustomerInvoiceDetailsResponse.builder()
+                    .invoice(invoiceResponse)
+                    .garageId(invoice.getEstimate().getJobCard().getGarage().getId())
+                    .jobCardNumber(invoice.getEstimate().getJobCard().getJobCardNumber())
+                    .items(snapshot)
+                    .replacesInvoiceNumber(replacesInvoiceNumber)
+                    .replacedByInvoiceId(replacedBy == null ? null : replacedBy.getId())
+                    .replacedByInvoiceNumber(replacedBy == null ? null : replacedBy.getInvoiceNumber())
+                    .replacedByVersionNumber(replacedBy == null ? null : replacedBy.getVersionNumber())
+                    .build();
+        }
+
+        // Legacy fallback: only items the customer kept selected
         // are billable. Items the customer removed from the estimate
         // (selected=false) must never reappear on the invoice view.
         List<EstimateItemResponse> items =
-                estimateItemService.getItems(estimateId)
+                new java.util.ArrayList<>(estimateItemService.getItems(estimateId)
                         .stream()
                         .filter(item -> !Boolean.FALSE.equals(item.getSelected()))
-                        .toList();
+                        .toList());
+
+        // V97: the invoice also bills the kept lines of every APPROVED supplementary estimate of the job.
+        for (Estimate other : estimateRepository.findByJobCardIdOrderByIdAsc(
+                invoice.getEstimate().getJobCard().getId())) {
+            if (other.isSupplementary() && other.getStatus() == EstimateStatus.APPROVED) {
+                estimateItemService.getItems(other.getId())
+                        .stream()
+                        .filter(item -> !Boolean.FALSE.equals(item.getSelected()))
+                        .forEach(items::add);
+            }
+        }
 
         return CustomerInvoiceDetailsResponse.builder()
                 .invoice(invoiceResponse)
@@ -225,6 +317,10 @@ public class CustomerPortalServiceImpl
                                 .getJobCardNumber()
                 )
                 .items(items)
+                .replacesInvoiceNumber(replacesInvoiceNumber)
+                .replacedByInvoiceId(replacedBy == null ? null : replacedBy.getId())
+                .replacedByInvoiceNumber(replacedBy == null ? null : replacedBy.getInvoiceNumber())
+                .replacedByVersionNumber(replacedBy == null ? null : replacedBy.getVersionNumber())
                 .build();
     }
 
@@ -341,6 +437,16 @@ public class CustomerPortalServiceImpl
                 .invoicePaymentStatus(invoice.map(i -> i.getPaymentStatus() == null ? null : i.getPaymentStatus().name()).orElse(null))
                 .invoicePdfAvailable(invoice.map(i -> i.getPaymentStatus() == com.garageos.core.enums.PaymentStatus.PAID).orElse(false))
 
+                // Customer-safe "current update" during rework, derived from this job card's own records.
+                .progressNote(CustomerProgressNotes.resolve(
+                        status,
+                        jobCard.getUpdatedAt(),
+                        estimateRepository.findByJobCardIdOrderByIdAsc(jobCard.getId()),
+                        invoiceRepository.findByEstimateJobCardIdOrderByIdAsc(jobCard.getId()),
+                        qualityCheckAttemptRepository == null
+                                ? List.of()
+                                : qualityCheckAttemptRepository.findByJobCardIdOrderByAttemptNumberAsc(jobCard.getId())))
+
                 .build();
     }
 
@@ -373,10 +479,37 @@ public class CustomerPortalServiceImpl
                         estimateId
                 );
 
+        List<EstimateItemResponse> previouslyApproved = List.of();
+        String previousNumber = null;
+        java.math.BigDecimal previouslyApprovedTotal = null;
+
+        if (estimateEntity.isSupplementary() && estimateEntity.getParentEstimateId() != null) {
+            var parent = estimateRepository.findById(estimateEntity.getParentEstimateId()).orElse(null);
+            if (parent != null && parent.getJobCard().getId().equals(estimateEntity.getJobCard().getId())) {
+                previousNumber = parent.getEstimateNumber();
+                previouslyApproved = estimateItemService.getItems(parent.getId())
+                        .stream()
+                        .filter(item -> !Boolean.FALSE.equals(item.getSelected()))
+                        .toList();
+
+                // Approved so far on this job: the original plus every OTHER approved additional estimate.
+                previouslyApprovedTotal = parent.getGrandTotal() == null ? java.math.BigDecimal.ZERO : parent.getGrandTotal();
+                for (Estimate other : estimateRepository.findByJobCardIdOrderByIdAsc(estimateEntity.getJobCard().getId())) {
+                    if (other.isSupplementary() && other.getStatus() == EstimateStatus.APPROVED
+                            && !other.getId().equals(estimateEntity.getId()) && other.getGrandTotal() != null) {
+                        previouslyApprovedTotal = previouslyApprovedTotal.add(other.getGrandTotal());
+                    }
+                }
+            }
+        }
+
         return CustomerEstimateDetailsResponse.builder()
                 .estimate(estimate)
                 .garageId(estimateEntity.getJobCard().getGarage().getId())
                 .items(items)
+                .previouslyApprovedItems(previouslyApproved)
+                .previouslyApprovedEstimateNumber(previousNumber)
+                .previouslyApprovedGrandTotal(previouslyApprovedTotal)
                 .build();
 
     }
@@ -474,4 +607,26 @@ public class CustomerPortalServiceImpl
         return jobCard;
     }
 
+
+    /** The invoice_item snapshot of an invoice, in line order, shaped like estimate lines for the existing client. */
+    private List<EstimateItemResponse> invoiceSnapshotLines(Long invoiceId) {
+        if (invoiceItemRepository == null) return List.of();
+        return invoiceItemRepository.findByInvoiceId(invoiceId).stream()
+                .sorted(java.util.Comparator.comparing(com.garageos.modules.invoiceitem.entity.InvoiceItem::getId))
+                .map(line -> EstimateItemResponse.builder()
+                        .id(line.getId())
+                        .complaintId(line.getComplaint() == null ? null : line.getComplaint().getId())
+                        .itemType(line.getItemType() == null ? null : line.getItemType().name())
+                        .description(line.getDescription())
+                        .quantity(line.getQuantity())
+                        .unitPrice(line.getUnitPrice())
+                        .totalPrice(line.getTotalPrice())
+                        .selected(Boolean.TRUE)
+                        .catalogItemId(line.getCatalogItemId())
+                        .unit(line.getUnit())
+                        .hsnSacCode(line.getHsnSacCode())
+                        .gstRatePercent(line.getGstRatePercent())
+                        .build())
+                .toList();
+    }
 }

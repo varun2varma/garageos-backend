@@ -19,4 +19,16 @@ public class CustomerInvoiceDetailsResponse {
 
     private List<EstimateItemResponse> items;
 
+    /**
+     * Invoice replacement links (V99), resolved within this invoice's own job card. [invoice] already carries
+     * versionNumber, replacesInvoiceId and cancelledAt; its cancelReason is deliberately left empty for customers.
+     */
+    private String replacesInvoiceNumber;
+
+    private Long replacedByInvoiceId;
+
+    private String replacedByInvoiceNumber;
+
+    private Integer replacedByVersionNumber;
+
 }

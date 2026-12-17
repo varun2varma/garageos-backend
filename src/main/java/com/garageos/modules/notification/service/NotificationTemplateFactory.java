@@ -2,6 +2,7 @@ package com.garageos.modules.notification.service;
 
 import com.garageos.core.enums.notification.NotificationEventType;
 import com.garageos.modules.notification.event.NotificationFacts;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.Map;
@@ -10,11 +11,29 @@ import java.util.Map;
  * Renders persona-appropriate title/message text. Text only ever contains
  * the job card number as a reference - no customer, vehicle, amount or
  * contact data - because it is shown on lock screens.
+ *
+ * Customer rework wording (docs/plans/ui-chat-notifications-history-estimate.md
+ * section 4D): for the CUSTOMER persona only, additional-work estimates,
+ * rework completion and replacement invoices get the customer copy instead
+ * of the generic text, and quality-check events never say "failed" to a
+ * customer. Staff wording is unchanged.
  */
 @Component
 public class NotificationTemplateFactory {
 
     public record Rendered(String title, String message) {
+    }
+
+    /** Record lookups for the customer rework wording; null means "plain wording" (e.g. hand-built tests). */
+    private final CustomerNotificationContext customerContext;
+
+    public NotificationTemplateFactory() {
+        this(null);
+    }
+
+    @Autowired
+    public NotificationTemplateFactory(CustomerNotificationContext customerContext) {
+        this.customerContext = customerContext;
     }
 
     public Rendered render(NotificationEventType type, NotificationPersona persona, Map<String, Object> facts) {
@@ -25,6 +44,11 @@ public class NotificationTemplateFactory {
         boolean owner = persona == NotificationPersona.OWNER;
         boolean driver = persona == NotificationPersona.DRIVER;
         boolean technician = persona == NotificationPersona.TECHNICIAN;
+
+        Rendered customerRework = customer ? customerReworkWording(type, facts, ref) : null;
+        if (customerRework != null) {
+            return customerRework;
+        }
 
         return switch (type) {
 
@@ -159,5 +183,67 @@ public class NotificationTemplateFactory {
                     "New message",
                     "You have a new message" + ref + ".");
         };
+    }
+
+    /**
+     * The customer's rework copy, or null to fall through to the normal text. Uses only yes/no facts about the
+     * event's own record (supplementary estimate, replacement invoice, rework after a failed check).
+     */
+    private Rendered customerReworkWording(NotificationEventType type, Map<String, Object> facts, String ref) {
+
+        return switch (type) {
+            case ESTIMATE_READY_FOR_APPROVAL -> supplementary(facts)
+                    ? new Rendered("Additional approval required",
+                    "Please review the additional work identified during your vehicle's repair" + ref + ".")
+                    : null;
+            case ESTIMATE_APPROVED -> supplementary(facts)
+                    ? new Rendered("Additional work approved",
+                    "Your approval has been recorded" + ref
+                            + ". The team can proceed with the approved additional work.")
+                    : null;
+            // Not routed to customers today (NotificationRecipientResolver); worded for them should that change.
+            case ESTIMATE_REJECTED -> supplementary(facts)
+                    ? new Rendered("Additional work declined",
+                    "Your decision has been recorded" + ref
+                            + ". The team will continue with the authorised work where possible.")
+                    : null;
+            // Not routed to customers today; never "failed" / "rework" wording for a customer.
+            case QUALITY_CHECK_FAILED -> new Rendered("Additional quality work in progress",
+                    "Our team is addressing an item identified during the quality check" + ref + ".");
+            case QUALITY_CHECK_PASSED -> new Rendered("Quality check completed",
+                    "Your vehicle has passed its quality check" + ref + ".");
+            case JOB_REPAIR_COMPLETED -> customerContext != null
+                    && customerContext.isReworkAfterFailedQualityCheck(asLong(facts, NotificationFacts.JOB_CARD_ID))
+                    ? new Rendered("Final quality check",
+                    "The additional work is complete and your vehicle is undergoing another check" + ref + ".")
+                    : null;
+            case INVOICE_GENERATED -> customerContext != null
+                    && customerContext.isReplacementInvoice(asLong(facts, NotificationFacts.ENTITY_ID))
+                    ? new Rendered("Updated invoice available",
+                    "The previous invoice has been cancelled and replaced" + ref
+                            + ". Please review the current invoice.")
+                    : null;
+            default -> null;
+        };
+    }
+
+    private boolean supplementary(Map<String, Object> facts) {
+        return customerContext != null
+                && customerContext.isSupplementaryEstimate(asLong(facts, NotificationFacts.ENTITY_ID));
+    }
+
+    private static Long asLong(Map<String, Object> facts, String key) {
+        Object value = facts == null ? null : facts.get(key);
+        if (value instanceof Number number) {
+            return number.longValue();
+        }
+        if (value instanceof String text && !text.isBlank()) {
+            try {
+                return Long.parseLong(text.trim());
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
     }
 }

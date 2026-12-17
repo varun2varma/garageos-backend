@@ -163,10 +163,20 @@ public class GarageMembershipServiceImpl
     public List<GarageMembershipResponse> getMyMemberships(
             Long userId) {
 
+        return getMyMemberships(userId, false);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<GarageMembershipResponse> getMyMemberships(
+            Long userId,
+            boolean includePending) {
+
         return membershipRepository
                 .findByUser_Id(userId)
                 .stream()
-                .filter(m -> m.getStatus() == GarageMembershipStatus.ACTIVE)
+                .filter(m -> m.getStatus() == GarageMembershipStatus.ACTIVE
+                        || (includePending && m.getStatus() == GarageMembershipStatus.PENDING))
                 .map(this::buildResponse)
                 .toList();
     }

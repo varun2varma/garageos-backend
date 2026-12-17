@@ -1,5 +1,6 @@
 package com.garageos.modules.notification.repository;
 
+import com.garageos.core.enums.notification.NotificationCategory;
 import com.garageos.modules.notification.entity.Notification;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -10,12 +11,23 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.Optional;
 
 @Repository
 public interface NotificationRepository extends JpaRepository<Notification, Long> {
 
     Page<Notification> findByUserIdOrderByCreatedAtDescIdDesc(Long userId, Pageable pageable);
+
+    // Filtered views of the same inbox (always scoped to the one user, newest first, same order as above).
+
+    Page<Notification> findByUserIdAndIsReadFalseOrderByCreatedAtDescIdDesc(Long userId, Pageable pageable);
+
+    Page<Notification> findByUserIdAndCategoryInOrderByCreatedAtDescIdDesc(
+            Long userId, Collection<NotificationCategory> categories, Pageable pageable);
+
+    Page<Notification> findByUserIdAndCategoryInAndIsReadFalseOrderByCreatedAtDescIdDesc(
+            Long userId, Collection<NotificationCategory> categories, Pageable pageable);
 
     long countByUserIdAndIsReadFalse(Long userId);
 

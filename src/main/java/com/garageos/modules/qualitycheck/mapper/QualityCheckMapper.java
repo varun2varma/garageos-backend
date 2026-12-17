@@ -23,6 +23,7 @@ public interface QualityCheckMapper {
 
     @Mapping(target = "jobCardId", source = "jobCard.id")
     @Mapping(target = "jobCardNumber", source = "jobCard.jobCardNumber")
+    @Mapping(target = "attemptCount", ignore = true)
     QualityCheckResponse toResponse(QualityCheck entity);
 
     @BeanMapping(

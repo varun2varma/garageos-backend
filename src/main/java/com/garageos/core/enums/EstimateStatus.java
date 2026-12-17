@@ -12,6 +12,9 @@ public enum EstimateStatus {
 
     REJECTED,
 
-    EXPIRED
+    EXPIRED,
+
+    /** Replaced by a newer REVISION before the customer approved it; kept as history, never approvable. */
+    SUPERSEDED
 
 }

@@ -36,4 +36,11 @@ public class StockMovementResponse {
     private String performedByName;
 
     private LocalDateTime createdAt;
+
+    /** RECEIPT, JOB_USE, JOB_RETURN, WASTAGE, COUNT, MANUAL; null for movements before V91. */
+    private String referenceType;
+
+    private Long referenceId;
+
+    private Long unitCostSnapshotMinor;
 }

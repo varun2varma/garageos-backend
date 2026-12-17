@@ -45,6 +45,24 @@ public class QualityCheckServiceImpl
     @Autowired(required = false)
     private NotificationEventPublisher notificationEventPublisher;
 
+    /** Attempt history (V98). Optional so hand-built unit-test instances still work. */
+    @Autowired(required = false)
+    private com.garageos.modules.qualitycheck.repository.QualityCheckAttemptRepository attemptRepository;
+
+    @Autowired(required = false)
+    private com.garageos.modules.qualitycheck.mapper.QualityCheckAttemptMapper attemptMapper;
+
+    /** Rework that keeps the same technician (V98). Optional so hand-built unit-test instances still work. */
+    @Autowired(required = false)
+    private com.garageos.modules.repairtask.service.RepairTaskReworkService reworkService;
+
+    @Autowired(required = false)
+    private com.garageos.modules.jobcard.service.JobCardWorkflowEventService workflowEventService;
+
+    /** Open supplementary estimates block a QC pass (V97). Optional so hand-built unit-test instances still work. */
+    @Autowired(required = false)
+    private com.garageos.modules.estimate.repository.EstimateRepository estimateRepository;
+
     private final QualityCheckRepository repository;
 
     private final JobCardRepository jobCardRepository;
@@ -92,7 +110,7 @@ public class QualityCheckServiceImpl
 
         com.garageos.core.security.GarageScope.requireJobCardRead(garageScope, qualityCheck.getJobCard(), "Quality Check not found for Job Card : " + jobCardNumber);
 
-        return mapper.toResponse(qualityCheck);
+        return withAttemptCount(mapper.toResponse(qualityCheck), qualityCheck.getJobCard().getId());
 
     }
 
@@ -153,6 +171,8 @@ public class QualityCheckServiceImpl
                     "Quality Check is not currently active for this Job Card.");
         }
 
+        requireNoOpenSupplementary(jobCard);
+
         mapper.updateEntity(request, qualityCheck);
         applyInspector(qualityCheck, request, jobCard);
 
@@ -167,7 +187,11 @@ public class QualityCheckServiceImpl
         repository.save(qualityCheck);
         jobCardRepository.save(jobCard);
 
-        return mapper.toResponse(qualityCheck);
+        Long attemptId = recordAttempt(qualityCheck, jobCard);
+        recordEvent(jobCard, com.garageos.core.enums.WorkflowEventAction.QC_PASSED,
+                JobCardStatus.QUALITY_CHECK, JobCardStatus.READY_FOR_INVOICE, qualityCheck.getRemarks(), attemptId);
+
+        return withAttemptCount(mapper.toResponse(qualityCheck), jobCard.getId());
     }
 
     @Override
@@ -200,17 +224,41 @@ public class QualityCheckServiceImpl
 
         jobCard.setStatus(JobCardStatus.REPAIR_PENDING);
 
-        List<RepairTask> repairTasks =
-                repairTaskRepository.findByJobCardIdOrderById(jobCard.getId());
+        java.util.List<Long> reworkTechnicianUserIds;
 
-        // Capture the assigned technicians BEFORE the reset below clears the assignments.
-        java.util.List<Long> reworkTechnicianUserIds = repairTasks.stream()
-                .map(RepairTask::getJobAssignment)
-                .filter(java.util.Objects::nonNull)
-                .filter(a -> a.getStatus() != com.garageos.core.enums.JobAssignmentStatus.CANCELLED)
-                .map(a -> a.getUser().getId())
-                .distinct()
-                .toList();
+        if (reworkService != null) {
+            // V98: the failed attempt stays in history, CANCELLED tasks stay cancelled, and each reworked task keeps
+            // its technician (a fresh assignment the same mechanic can accept) instead of being stripped.
+            com.garageos.modules.repairtask.service.RepairTaskReworkService.ReworkResult rework =
+                    reworkService.reopenForRework(jobCard, request.getReworkRepairTaskIds(), request.getRemarks());
+            reworkTechnicianUserIds = rework.technicianUserIds();
+        } else {
+            // Hand-built unit-test instances only (the running application always has the rework service).
+            List<RepairTask> repairTasks =
+                    repairTaskRepository.findByJobCardIdOrderById(jobCard.getId());
+
+            reworkTechnicianUserIds = repairTasks.stream()
+                    .filter(t -> t.getStatus() != RepairStatus.CANCELLED)
+                    .map(RepairTask::getJobAssignment)
+                    .filter(java.util.Objects::nonNull)
+                    .filter(a -> a.getStatus() != com.garageos.core.enums.JobAssignmentStatus.CANCELLED)
+                    .map(a -> a.getUser().getId())
+                    .distinct()
+                    .toList();
+
+            for (RepairTask task : repairTasks) {
+                if (task.getStatus() == RepairStatus.CANCELLED) {
+                    continue;
+                }
+                task.setStatus(RepairStatus.PENDING);
+                task.setJobAssignment(null);
+                task.setAssignedAt(null);
+                task.setStartedAt(null);
+                task.setCompletedAt(null);
+            }
+
+            repairTaskRepository.saveAll(repairTasks);
+        }
 
         if (notificationEventPublisher != null) {
             notificationEventPublisher.publish(
@@ -219,20 +267,16 @@ public class QualityCheckServiceImpl
                             .technicianUserIds(reworkTechnicianUserIds));
         }
 
-        for (RepairTask task : repairTasks) {
-            task.setStatus(RepairStatus.PENDING);
-            task.setJobAssignment(null);
-            task.setAssignedAt(null);
-            task.setStartedAt(null);
-            task.setCompletedAt(null);
-        }
-
-        repairTaskRepository.saveAll(repairTasks);
-
         repository.save(qualityCheck);
         jobCardRepository.save(jobCard);
 
-        return mapper.toResponse(qualityCheck);
+        Long attemptId = recordAttempt(qualityCheck, jobCard);
+        recordEvent(jobCard, com.garageos.core.enums.WorkflowEventAction.QC_FAILED,
+                JobCardStatus.QUALITY_CHECK, JobCardStatus.REPAIR_PENDING, qualityCheck.getRemarks(), attemptId);
+        recordEvent(jobCard, com.garageos.core.enums.WorkflowEventAction.REWORK_ASSIGNED,
+                JobCardStatus.REPAIR_PENDING, JobCardStatus.REPAIR_PENDING, qualityCheck.getRemarks(), attemptId);
+
+        return withAttemptCount(mapper.toResponse(qualityCheck), jobCard.getId());
     }
 
     /**
@@ -309,4 +353,87 @@ public class QualityCheckServiceImpl
 //
 //    }
 
+
+    @Override
+    @org.springframework.transaction.annotation.Transactional(readOnly = true)
+    public List<com.garageos.modules.qualitycheck.dto.response.QualityCheckAttemptResponse> getAttempts(
+            String jobCardNumber) {
+
+        JobCard jobCard = jobCardRepository.findByJobCardNumber(jobCardNumber)
+                .orElseThrow(() -> new ResourceNotFoundException("Job Card not found : " + jobCardNumber));
+
+        com.garageos.core.security.GarageScope.requireJobCardRead(
+                garageScope, jobCard, "Job Card not found : " + jobCardNumber);
+
+        if (attemptRepository == null || attemptMapper == null) {
+            return List.of();
+        }
+
+        return attemptMapper.toResponse(attemptRepository.findByJobCardIdOrderByAttemptNumberAsc(jobCard.getId()));
+    }
+
+    /**
+     * V97: while additional work awaits the customer's decision the job cannot pass QC (the vehicle would move on
+     * to invoicing without that decision). Repair work on the approved lines continues meanwhile.
+     */
+    private void requireNoOpenSupplementary(JobCard jobCard) {
+
+        if (estimateRepository == null) {
+            return;
+        }
+
+        boolean pending = estimateRepository.existsByJobCardIdAndEstimateTypeAndStatusIn(
+                jobCard.getId(),
+                com.garageos.core.enums.EstimateType.SUPPLEMENTARY,
+                java.util.EnumSet.of(
+                        com.garageos.core.enums.EstimateStatus.DRAFT,
+                        com.garageos.core.enums.EstimateStatus.SENT_FOR_APPROVAL,
+                        com.garageos.core.enums.EstimateStatus.WAITING_FOR_APPROVAL));
+
+        if (pending) {
+            throw new BusinessException(
+                    "Quality check cannot pass while a supplementary estimate is awaiting the customer's decision. "
+                            + "Repair work on the approved items can continue.",
+                    "SUPPLEMENTARY_ESTIMATE_PENDING");
+        }
+    }
+
+    /** Appends the decided attempt to the immutable history (V98); returns its id. */
+    private Long recordAttempt(QualityCheck qualityCheck, JobCard jobCard) {
+
+        if (attemptRepository == null) {
+            return null;
+        }
+
+        com.garageos.modules.qualitycheck.entity.QualityCheckAttempt attempt =
+                new com.garageos.modules.qualitycheck.entity.QualityCheckAttempt();
+        attempt.setJobCardId(jobCard.getId());
+        attempt.setQualityCheckId(qualityCheck.getId());
+        attempt.setAttemptNumber((int) attemptRepository.countByJobCardId(jobCard.getId()) + 1);
+        attempt.setResult(qualityCheck.getStatus());
+        attempt.setInspectedBy(qualityCheck.getInspectedBy());
+        attempt.setInspectedByUserId(qualityCheck.getInspectedByUserId());
+        attempt.setRemarks(qualityCheck.getRemarks());
+        attempt.setInspectedAt(qualityCheck.getInspectedAt() != null ? qualityCheck.getInspectedAt() : LocalDateTime.now());
+
+        attempt = attemptRepository.save(attempt);
+
+        return attempt == null ? null : attempt.getId();
+    }
+
+    private void recordEvent(JobCard jobCard, com.garageos.core.enums.WorkflowEventAction action,
+                             JobCardStatus from, JobCardStatus to, String reason, Long attemptId) {
+
+        if (workflowEventService != null) {
+            workflowEventService.record(jobCard, action, from, to, reason, "QUALITY_CHECK_ATTEMPT", attemptId);
+        }
+    }
+
+    private QualityCheckResponse withAttemptCount(QualityCheckResponse response, Long jobCardId) {
+
+        if (response != null) {
+            response.setAttemptCount(attemptRepository == null ? 0 : (int) attemptRepository.countByJobCardId(jobCardId));
+        }
+        return response;
+    }
 }

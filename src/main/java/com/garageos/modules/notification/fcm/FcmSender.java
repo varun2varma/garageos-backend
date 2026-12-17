@@ -1,5 +1,6 @@
 package com.garageos.modules.notification.fcm;
 
+import com.garageos.core.enums.notification.DevicePlatform;
 import java.util.Map;
 
 /**
@@ -30,7 +31,8 @@ public interface FcmSender {
             String body,
             Map<String, String> data,
             boolean highPriority,
-            String androidChannelId) {
+            String androidChannelId,
+            DevicePlatform platform) {
     }
 
     /** False when push is disabled or credentials are missing. */

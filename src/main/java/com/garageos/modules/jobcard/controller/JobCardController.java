@@ -359,6 +359,18 @@ public class JobCardController {
                 response);
     }
 
+    /** Every decided QC attempt (pass / fail) of the job card, oldest first (V98). */
+    @GetMapping("/{jobCardNumber}/quality-check/attempts")
+    @Operation(summary = "Quality Check attempt history")
+    public ResponseEntity<ApiResponse<java.util.List<
+            com.garageos.modules.qualitycheck.dto.response.QualityCheckAttemptResponse>>> getQualityCheckAttempts(
+            @PathVariable String jobCardNumber) {
+
+        return ApiResponseUtil.success(
+                "Quality Check attempts fetched successfully.",
+                qualityCheckService.getAttempts(jobCardNumber));
+    }
+
     @GetMapping("/{jobCardNumber}/quality-check")
     @Operation(summary = "Get Quality Check")
     public ResponseEntity<ApiResponse<QualityCheckResponse>> getQualityCheck(

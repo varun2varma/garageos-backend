@@ -94,6 +94,7 @@ public class DashboardReadRepositoryImpl implements DashboardReadRepository {
                 FROM Invoice i
                 WHERE i.estimate.jobCard.garage.id IN :garageIds
                 AND i.generatedAt >= :today
+                AND i.invoiceStatus <> com.garageos.core.enums.InvoiceStatus.CANCELLED
                 """, BigDecimal.class)
                 .setParameter("garageIds", garageIds)
                 .setParameter("today", LocalDate.now().atStartOfDay())

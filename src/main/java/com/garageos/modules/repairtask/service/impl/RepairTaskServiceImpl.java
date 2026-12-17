@@ -122,9 +122,16 @@ public class RepairTaskServiceImpl implements RepairTaskService {
             Long complaintId = entry.getKey();
             EstimateItem representativeItem = entry.getValue();
 
-            if (repository.existsByJobCardIdAndComplaintId(
-                    estimate.getJobCard().getId(),
-                    complaintId)) {
+            // An original estimate creates one task per complaint. A supplementary estimate (V97) adds NEW work,
+            // possibly for a complaint the original already covered, so it creates its own task per complaint -
+            // idempotent per estimate, never touching the original's tasks.
+            boolean alreadyCreated = estimate.isSupplementary()
+                    ? repository.existsByJobCardIdAndComplaintIdAndEstimateItemEstimateId(
+                            estimate.getJobCard().getId(), complaintId, estimate.getId())
+                    : repository.existsByJobCardIdAndComplaintId(
+                            estimate.getJobCard().getId(), complaintId);
+
+            if (alreadyCreated) {
 
                 continue;
             }
@@ -355,6 +362,11 @@ public class RepairTaskServiceImpl implements RepairTaskService {
 
         if (completedAt != null) {
             assignment.setCompletedAt(completedAt);
+            // Completed through the repair task (no typed hours): store the elapsed time once.
+            if (assignment.getActualHours() == null) {
+                assignment.setActualHours(com.garageos.core.util.ActualDuration.hours(
+                        assignment.getStartedAt(), assignment.getCompletedAt()));
+            }
         }
 
         jobAssignmentRepository.save(assignment);
@@ -452,8 +464,9 @@ public class RepairTaskServiceImpl implements RepairTaskService {
         // call and syncLinkedJobAssignment's doc comment.
         syncLinkedJobAssignment(task, JobAssignmentStatus.COMPLETED, null, task.getCompletedAt());
 
+        // CANCELLED tasks (e.g. work the customer declined) never count towards "repair complete".
         long total =
-                repository.countByJobCardId(jobCard.getId());
+                repository.countByJobCardIdAndStatusNot(jobCard.getId(), RepairStatus.CANCELLED);
 
         long completed =
                 repository.countByJobCardIdAndStatus(

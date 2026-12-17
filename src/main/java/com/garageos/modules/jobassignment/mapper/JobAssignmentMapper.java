@@ -29,9 +29,12 @@ public interface JobAssignmentMapper {
     // timestamps (the authoritative source). The assignment's own copies, the technician-typed
     // value and the estimate are never reported as "actual". Assignments without a repair task
     // (e.g. driver assignments) have no repair duration.
+    // Since 2026-12-17 the stored per-assignment hours (typed by the technician, or the elapsed time stored at
+    // completion) win; older rows without a stored value keep the derived duration.
     @Mapping(
             target = "actualHours",
-            expression = "java(jobAssignment.getRepairTask() == null ? null : "
+            expression = "java(jobAssignment.getActualHours() != null ? jobAssignment.getActualHours() : "
+                    + "jobAssignment.getRepairTask() == null ? null : "
                     + "com.garageos.core.util.ActualDuration.hours("
                     + "jobAssignment.getRepairTask().getStartedAt(), jobAssignment.getRepairTask().getCompletedAt()))"
     )

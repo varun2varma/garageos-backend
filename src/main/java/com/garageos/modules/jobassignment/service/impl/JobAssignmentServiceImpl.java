@@ -443,6 +443,17 @@ public class JobAssignmentServiceImpl implements JobAssignmentService {
         /*
          * Complete the JobAssignment.
          */
+        Double typedHours = request == null ? null : request.getActualHours();
+
+        // Approved 2026-12-17: the technician's own hours are stored when sent (per completion, > 0 and <= 24);
+        // otherwise the elapsed start -> completion time is stored. Each QC rework is a separate assignment, so the
+        // first attempt's hours are never overwritten by the redo.
+        if (typedHours != null
+                && (typedHours.isNaN() || typedHours.isInfinite() || typedHours <= 0 || typedHours > 24)) {
+            throw new BusinessException(
+                    "Hours spent must be more than 0 and at most 24 for one completion.");
+        }
+
         assignment.setStatus(
                 JobAssignmentStatus.COMPLETED
         );
@@ -451,10 +462,11 @@ public class JobAssignmentServiceImpl implements JobAssignmentService {
                 LocalDateTime.now()
         );
 
-        if (request != null) {
+        assignment.setActualHours(typedHours != null
+                ? java.math.BigDecimal.valueOf(typedHours).setScale(2, java.math.RoundingMode.HALF_UP).doubleValue()
+                : com.garageos.core.util.ActualDuration.hours(assignment.getStartedAt(), assignment.getCompletedAt()));
 
-            // request.getActualHours() is intentionally ignored: actual duration is derived from
-            // the recorded start/completion timestamps (core.util.ActualDuration), never typed.
+        if (request != null) {
             assignment.setRemarks(
                     request.getRemarks()
             );
@@ -488,9 +500,11 @@ public class JobAssignmentServiceImpl implements JobAssignmentService {
 
             if (jobCard != null) {
 
+                // CANCELLED tasks never count towards "repair complete".
                 long total =
-                        repairTaskRepository.countByJobCardId(
-                                jobCard.getId()
+                        repairTaskRepository.countByJobCardIdAndStatusNot(
+                                jobCard.getId(),
+                                RepairStatus.CANCELLED
                         );
 
                 long completed =

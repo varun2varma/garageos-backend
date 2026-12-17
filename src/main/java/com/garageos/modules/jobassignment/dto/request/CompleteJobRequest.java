@@ -7,8 +7,10 @@ import lombok.Setter;
 @Setter
 public class CompleteJobRequest {
 
-    /** Deprecated and ignored: actual duration is derived from the recorded start/completion timestamps. */
-    @Deprecated
+    /**
+     * Optional hours the technician spent on this completion (> 0 and <= 24). When absent the server stores the
+     * elapsed time between start and completion instead.
+     */
     private Double actualHours;
 
     private String remarks;

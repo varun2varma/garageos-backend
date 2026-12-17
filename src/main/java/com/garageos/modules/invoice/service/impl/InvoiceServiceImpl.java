@@ -70,6 +70,26 @@ public class InvoiceServiceImpl implements InvoiceService {
     @Autowired(required = false)
     private com.garageos.modules.payment.repository.PaymentRepository paymentRepository;
 
+    /**
+     * Inventory parts used on the job: consumed (In progress -> Consumed) when the invoice is generated and put back
+     * to In progress when it is cancelled, in this same transaction and tied to the invoice id (exactly once).
+     * Optional so constructor-built tests are unaffected; always present in the app.
+     */
+    @Autowired(required = false)
+    private com.garageos.modules.inventory.service.InventoryJobUsageService inventoryJobUsageService;
+
+    /** Revision history (V97). Optional so constructor-built tests are unaffected. */
+    @Autowired(required = false)
+    private com.garageos.modules.jobcard.service.JobCardWorkflowEventService workflowEventService;
+
+    /** An active Owner credit blocks cancellation. Optional so constructor-built tests are unaffected. */
+    @Autowired(required = false)
+    private com.garageos.modules.credit.repository.InvoiceCreditAuthorizationRepository creditAuthorizationRepository;
+
+    /** Maps the issued line snapshot for GET /invoices/{id}/items. Optional so constructor-built tests are unaffected. */
+    @Autowired(required = false)
+    private com.garageos.modules.invoiceitem.mapper.InvoiceItemMapper invoiceItemMapper;
+
     private final InvoiceRepository invoiceRepository;
     private final EstimateRepository estimateRepository;
     private final InvoiceMapper invoiceMapper;
@@ -135,7 +155,9 @@ public class InvoiceServiceImpl implements InvoiceService {
                     "Only approved estimates can be converted to invoice.");
         }
 
-        if (invoiceRepository.existsByEstimateId(estimate.getId())) {
+        requireNotSupplementary(estimate);
+
+        if (hasLiveInvoice(estimate)) {
             throw new BusinessException(
                     "Invoice already exists for this estimate.");
         }
@@ -143,6 +165,8 @@ public class InvoiceServiceImpl implements InvoiceService {
         JobCard jobCard = estimate.getJobCard();
 
         authorizeInvoiceAction(jobCard);
+
+        requireNoOpenSupplementary(jobCard);
 
         Long garageId = jobCard.getGarage().getId();
 
@@ -166,6 +190,8 @@ public class InvoiceServiceImpl implements InvoiceService {
         invoice.setInvoiceStatus(InvoiceStatus.GENERATED);
         invoice.setPaymentStatus(PaymentStatus.PENDING);
 
+        Invoice replaced = linkReplacement(invoice, jobCard);
+
         List<InvoiceItem> snapshotItems = applyCanonicalSnapshot(invoice, estimate);
 
         invoice = invoiceRepository.save(invoice);
@@ -173,6 +199,10 @@ public class InvoiceServiceImpl implements InvoiceService {
         invoiceItemRepository.saveAll(snapshotItems);
 
         transitionJobCardToInvoiceGenerated(jobCard);
+
+        consumeInventoryUsage(jobCard, invoice);
+
+        recordReplacement(jobCard, invoice, replaced);
 
         NotificationEvents.publishJobCardEvent(notificationEventPublisher,
                 NotificationEventType.INVOICE_GENERATED, jobCard, invoice.getId(), "1");
@@ -191,6 +221,26 @@ public class InvoiceServiceImpl implements InvoiceService {
         authorizeInvoiceAccess(invoice);
 
         return invoiceMapper.toResponse(invoice);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<com.garageos.modules.invoiceitem.dto.response.InvoiceItemResponse> getInvoiceItems(Long id) {
+
+        Invoice invoice = invoiceRepository.findById(id)
+                .orElseThrow(() ->
+                        new ResourceNotFoundException(
+                                "Invoice not found with id : " + id));
+
+        // Same rule as GET /invoices/{id}: own-garage staff or the job card's own customer; anyone else not-found.
+        authorizeInvoiceAccess(invoice);
+
+        return invoiceItemRepository.findByInvoiceId(invoice.getId())
+                .stream()
+                .sorted(java.util.Comparator.comparing(
+                        InvoiceItem::getId, java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder())))
+                .map(invoiceItemMapper::toResponse)
+                .toList();
     }
 
     @Override
@@ -250,6 +300,50 @@ public class InvoiceServiceImpl implements InvoiceService {
         // Cancelling is a staff operation on the caller own garage only.
         authorizeInvoiceAction(invoice.getEstimate().getJobCard());
 
+        // Legacy entry point (no reason field): same rules and side effects as cancelInvoice.
+        cancel(invoice, null);
+    }
+
+    /**
+     * Cancel with a mandatory reason (V99). Unpaid invoices only; the invoice is kept as CANCELLED (never rewritten or
+     * deleted), the job card returns to READY_FOR_INVOICE and a replacement can be generated. Paid / partially paid
+     * invoices are refused: that correction is a refund / credit note, outside this flow.
+     */
+    @Override
+    @Transactional
+    public InvoiceResponse cancelInvoice(Long id, String reason) {
+
+        String why = reason == null ? "" : reason.trim();
+
+        if (why.isEmpty()) {
+            throw new BusinessException("A reason is required to cancel an invoice.");
+        }
+
+        // Row lock: a payment and a cancellation of the same invoice serialise here.
+        Invoice invoice = invoiceRepository.findByIdForUpdate(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Invoice not found with id : " + id));
+
+        authorizeInvoiceAction(invoice.getEstimate().getJobCard());
+
+        GarageUserPrincipal principal = currentPrincipal();
+        boolean allowed = principal.getRoles() != null && (principal.getRoles().contains(RoleCode.MANAGER.name())
+                || principal.getRoles().contains(RoleCode.OWNER.name())
+                || principal.getRoles().contains(RoleCode.SERVICE_ADVISOR.name())
+                || principal.getRoles().contains(RoleCode.ACCOUNTANT.name()));
+
+        if (!allowed) {
+            throw new org.springframework.security.access.AccessDeniedException(
+                    "You are not allowed to cancel invoices.");
+        }
+
+        cancel(invoice, why);
+
+        return invoiceMapper.toResponse(invoice);
+    }
+
+    /** Shared cancellation: validates, keeps the record, reopens invoicing and reverts inventory exactly once. */
+    private void cancel(Invoice invoice, String reason) {
+
         if (invoice.getInvoiceStatus() == InvoiceStatus.CANCELLED) {
             throw new BusinessException("Invoice is already cancelled.");
         }
@@ -262,12 +356,76 @@ public class InvoiceServiceImpl implements InvoiceService {
 
         if (hasPayments) {
             throw new BusinessException(
-                    "An invoice that has received payments cannot be cancelled. Use a refund or adjustment.");
+                    "An invoice that has received payments cannot be cancelled. Use a refund or credit note.",
+                    "INVOICE_HAS_PAYMENTS");
+        }
+
+        if (creditAuthorizationRepository != null
+                && creditAuthorizationRepository.existsByInvoiceIdAndStatus(
+                invoice.getId(), com.garageos.core.enums.CreditAuthorizationStatus.ACTIVE)) {
+            throw new BusinessException(
+                    "This invoice has an active Owner credit authorization. Revoke the credit before cancelling.");
+        }
+
+        JobCard jobCard = invoice.getEstimate() == null ? null : invoice.getEstimate().getJobCard();
+        JobCardStatus from = jobCard == null ? null : jobCard.getStatus();
+
+        if (from == JobCardStatus.READY_FOR_DELIVERY
+                || from == JobCardStatus.DELIVERED
+                || from == JobCardStatus.CLOSED) {
+            throw new BusinessException(
+                    "The vehicle has already been released on this invoice, so it can no longer be cancelled.");
         }
 
         invoice.setInvoiceStatus(InvoiceStatus.CANCELLED);
+        invoice.setCancelReason(reason);
+        invoice.setCancelledAt(LocalDateTime.now());
+        invoice.setCancelledByUserId(com.garageos.core.security.CurrentActor.userIdOrNull());
 
         invoiceRepository.save(invoice);
+
+        // Invoicing reopens for a replacement (named rollback, never a generic status edit).
+        JobCardStatus to = from;
+        if (from == JobCardStatus.INVOICE_GENERATED) {
+            statusValidator.validateRollback(from, JobCardStatus.READY_FOR_INVOICE);
+            jobCard.setStatus(JobCardStatus.READY_FOR_INVOICE);
+            jobCardRepository.save(jobCard);
+            to = JobCardStatus.READY_FOR_INVOICE;
+        }
+
+        if (inventoryJobUsageService != null) {
+            inventoryJobUsageService.revertForInvoice(
+                    jobCard == null ? null : jobCard.getId(), invoice.getId());
+        }
+
+        if (workflowEventService != null && jobCard != null) {
+            workflowEventService.record(jobCard, com.garageos.core.enums.WorkflowEventAction.INVOICE_CANCELLED,
+                    from, to, reason == null ? "Cancelled (no reason recorded)" : reason, "INVOICE", invoice.getId());
+        }
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<InvoiceResponse> getInvoiceHistory(Long jobCardId) {
+
+        JobCard jobCard = jobCardRepository.findById(jobCardId)
+                .orElseThrow(() -> new ResourceNotFoundException("Job Card not found with id : " + jobCardId));
+
+        com.garageos.core.security.GarageScope.requireJobCardRead(
+                garageScope, jobCard, "Job Card not found with id : " + jobCardId);
+
+        return invoiceRepository.findByEstimateJobCardIdOrderByIdAsc(jobCardId)
+                .stream()
+                .map(invoiceMapper::toResponse)
+                .toList();
+    }
+
+    /** Inventory hook: the job's in-progress parts become consumed by this invoice (no-op without inventory). */
+    private void consumeInventoryUsage(JobCard jobCard, Invoice invoice) {
+
+        if (inventoryJobUsageService != null && jobCard != null && invoice != null) {
+            inventoryJobUsageService.consumeForInvoice(jobCard.getId(), invoice.getId());
+        }
     }
 
     @Override
@@ -310,7 +468,10 @@ public class InvoiceServiceImpl implements InvoiceService {
                     "Estimate must be approved before invoice generation.");
         }
 
-        if (invoiceRepository.existsByEstimateId(estimate.getId())) {
+        requireNoOpenSupplementary(jobCard);
+
+        // V99: only a LIVE invoice blocks generation - after a cancellation the replacement is generated here.
+        if (hasLiveInvoice(estimate)) {
             throw new BusinessException(
                     "Invoice already exists for this Job Card.");
         }
@@ -339,6 +500,8 @@ public class InvoiceServiceImpl implements InvoiceService {
 
         invoice.setPaymentStatus(PaymentStatus.PENDING);
 
+        Invoice replaced = linkReplacement(invoice, jobCard);
+
         // Snapshot the FINAL billable lines (customer-selected only) and the
         // canonical tax figures so the invoice owns its own values; removed
         // items never appear and later catalog or rule edits cannot change it.
@@ -350,6 +513,10 @@ public class InvoiceServiceImpl implements InvoiceService {
         invoiceItemRepository.saveAll(snapshotItems);
 
         transitionJobCardToInvoiceGenerated(jobCard);
+
+        consumeInventoryUsage(jobCard, invoice);
+
+        recordReplacement(jobCard, invoice, replaced);
 
         NotificationEvents.publishJobCardEvent(notificationEventPublisher,
                 NotificationEventType.INVOICE_GENERATED, jobCard, invoice.getId(), "1");
@@ -373,7 +540,9 @@ public class InvoiceServiceImpl implements InvoiceService {
                     "Only approved estimates can generate invoices.");
         }
 
-        if (invoiceRepository.existsByEstimateId(estimateId)) {
+        requireNotSupplementary(estimate);
+
+        if (hasLiveInvoice(estimate)) {
             throw new BusinessException(
                     "Invoice already generated.");
         }
@@ -381,6 +550,8 @@ public class InvoiceServiceImpl implements InvoiceService {
         JobCard jobCard = estimate.getJobCard();
 
         authorizeInvoiceAction(jobCard);
+
+        requireNoOpenSupplementary(jobCard);
 
         Long garageId = jobCard.getGarage().getId();
 
@@ -405,6 +576,8 @@ public class InvoiceServiceImpl implements InvoiceService {
 
         invoice.setPaymentStatus(PaymentStatus.PENDING);
 
+        Invoice replaced = linkReplacement(invoice, jobCard);
+
         List<InvoiceItem> snapshotItems = applyCanonicalSnapshot(invoice, estimate);
 
         invoice.setRemarks(estimate.getRemarks());
@@ -417,7 +590,119 @@ public class InvoiceServiceImpl implements InvoiceService {
 
         transitionJobCardToInvoiceGenerated(jobCard);
 
+        consumeInventoryUsage(jobCard, invoice);
+
+        recordReplacement(jobCard, invoice, replaced);
+
         return invoiceMapper.toResponse(invoice);
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // V97 / V99: supplementary estimates and invoice replacement
+    // ---------------------------------------------------------------------------------------------------------
+
+    private boolean hasLiveInvoice(Estimate estimate) {
+        return invoiceRepository.existsByEstimateIdAndInvoiceStatusNot(estimate.getId(), InvoiceStatus.CANCELLED);
+    }
+
+    /** A job is invoiced on its primary estimate; a supplementary estimate's lines are billed on that invoice. */
+    private static void requireNotSupplementary(Estimate estimate) {
+        if (estimate.isSupplementary()) {
+            throw new BusinessException(
+                    "A supplementary estimate is billed on the job's invoice. Generate the invoice for the job "
+                            + "instead.");
+        }
+    }
+
+    /** No invoice while additional work awaits the customer's decision (V97). */
+    private void requireNoOpenSupplementary(JobCard jobCard) {
+
+        List<Estimate> open = estimateRepository.findByJobCardIdAndEstimateTypeAndStatusInOrderByIdAsc(
+                jobCard.getId(),
+                com.garageos.core.enums.EstimateType.SUPPLEMENTARY,
+                java.util.EnumSet.of(EstimateStatus.DRAFT, EstimateStatus.SENT_FOR_APPROVAL,
+                        EstimateStatus.WAITING_FOR_APPROVAL));
+
+        if (open != null && !open.isEmpty()) {
+            throw new BusinessException(
+                    "The invoice cannot be generated while supplementary estimate "
+                            + open.get(0).getEstimateNumber() + " is awaiting the customer's decision.",
+                    "SUPPLEMENTARY_ESTIMATE_PENDING");
+        }
+    }
+
+    /**
+     * When the job's latest invoice was cancelled, the new one is its replacement: linked and versioned (V99).
+     * Returns the replaced invoice, or null for a first invoice.
+     */
+    private Invoice linkReplacement(Invoice invoice, JobCard jobCard) {
+
+        List<Invoice> previous = invoiceRepository.findByEstimateJobCardIdOrderByIdAsc(jobCard.getId());
+
+        if (previous == null || previous.isEmpty()) {
+            invoice.setVersionNumber(1);
+            return null;
+        }
+
+        Invoice latest = previous.get(previous.size() - 1);
+        int maxVersion = previous.stream()
+                .map(Invoice::getVersionNumber)
+                .filter(java.util.Objects::nonNull)
+                .max(Integer::compare)
+                .orElse(previous.size());
+
+        invoice.setVersionNumber(maxVersion + 1);
+
+        if (latest.getInvoiceStatus() == InvoiceStatus.CANCELLED) {
+            invoice.setReplacesInvoiceId(latest.getId());
+            return latest;
+        }
+        return null;
+    }
+
+    private void recordReplacement(JobCard jobCard, Invoice invoice, Invoice replaced) {
+
+        if (replaced != null && workflowEventService != null) {
+            workflowEventService.record(jobCard,
+                    com.garageos.core.enums.WorkflowEventAction.REPLACEMENT_INVOICE_GENERATED,
+                    JobCardStatus.READY_FOR_INVOICE, jobCard.getStatus(),
+                    "Replaces " + replaced.getInvoiceNumber(), "INVOICE", invoice.getId());
+        }
+    }
+
+    /**
+     * Billable lines of the job: the kept lines of the primary estimate plus the kept lines of every APPROVED
+     * supplementary estimate (V97), each line once. Declined lines never appear.
+     */
+    private List<EstimateItem> billableItems(Estimate primary) {
+
+        List<EstimateItem> items = new ArrayList<>(estimateItemRepository.findByEstimateId(primary.getId()));
+
+        JobCard jobCard = primary.getJobCard();
+        if (jobCard == null || jobCard.getId() == null) {
+            return items;
+        }
+
+        java.util.Set<Long> seen = new java.util.HashSet<>();
+        items.forEach(i -> seen.add(i.getId()));
+
+        List<Estimate> all = estimateRepository.findByJobCardIdOrderByIdAsc(jobCard.getId());
+        if (all == null) {
+            return items;
+        }
+
+        for (Estimate other : all) {
+            if (other.isSupplementary() && other.getStatus() == EstimateStatus.APPROVED
+                    && !other.getId().equals(primary.getId())) {
+                for (EstimateItem item : estimateItemRepository.findByEstimateId(other.getId())) {
+                    if (item.getId() == null || seen.add(item.getId())) {
+                        items.add(item);
+                    }
+                }
+            }
+        }
+
+        return items;
     }
 
     private TaxPolicy taxPolicy() {
@@ -432,7 +717,7 @@ public class InvoiceServiceImpl implements InvoiceService {
      */
     private List<InvoiceItem> applyCanonicalSnapshot(Invoice invoice, Estimate estimate) {
 
-        List<EstimateItem> estimateItems = estimateItemRepository.findByEstimateId(estimate.getId());
+        List<EstimateItem> estimateItems = billableItems(estimate);
 
         JobCard jobCard = estimate.getJobCard();
 
@@ -442,7 +727,11 @@ public class InvoiceServiceImpl implements InvoiceService {
                 jobCard == null ? null : jobCard.getCustomer(),
                 taxPolicy());
 
-        if (estimate.getGrandTotal() != null
+        boolean aggregated = estimateItems.stream()
+                .anyMatch(item -> item.getEstimate() != null && item.getEstimate() != estimate
+                        && !estimate.getId().equals(item.getEstimate().getId()));
+
+        if (!aggregated && estimate.getGrandTotal() != null
                 && estimate.getGrandTotal().compareTo(invoice.getGrandTotal()) != 0) {
             log.warn("Estimate {} stored total {} differs from the recomputed invoice total {}; using the recomputed total.",
                     estimate.getId(), estimate.getGrandTotal(), invoice.getGrandTotal());

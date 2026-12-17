@@ -29,6 +29,13 @@ public interface InspectionFindingService {
     void loadInspectionTemplate(
             Long inspectionId);
 
+    /**
+     * Loads the inspection checklist when an inspection master matches the vehicle; a vehicle with no matching master
+     * (for example one entered manually, not from the vehicle master) starts with an empty checklist instead of
+     * failing. Returns whether a checklist was loaded (true also when one was already loaded).
+     */
+    boolean loadInspectionTemplateIfAvailable(Long jobCardId);
+
     void completeInspection(Long jobCardId);
 
     List<InspectionMasterItemResponse> getRecommendations(

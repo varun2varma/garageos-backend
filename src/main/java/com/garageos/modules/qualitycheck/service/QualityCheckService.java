@@ -17,4 +17,8 @@ public interface QualityCheckService {
     QualityCheckResponse failQualityCheck(
             String jobCardNumber,
             CreateQualityCheckRequest request);
+
+    /** Every decided attempt (pass / fail) of the job card, oldest first (V98). */
+    java.util.List<com.garageos.modules.qualitycheck.dto.response.QualityCheckAttemptResponse> getAttempts(
+            String jobCardNumber);
 }

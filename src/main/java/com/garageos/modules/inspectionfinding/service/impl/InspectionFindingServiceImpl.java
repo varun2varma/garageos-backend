@@ -148,6 +148,49 @@ public class InspectionFindingServiceImpl
         repository.delete(finding);
     }
 
+    private static final org.slf4j.Logger log =
+            org.slf4j.LoggerFactory.getLogger(InspectionFindingServiceImpl.class);
+
+    @Override
+    public boolean loadInspectionTemplateIfAvailable(Long jobCardId) {
+
+        JobCard jobCard = jobCardRepository.findById(jobCardId)
+                .orElseThrow(() ->
+                        new ResourceNotFoundException(
+                                "Job Card not found with id : " + jobCardId));
+
+        com.garageos.core.security.GarageScope.requireJobCardStaff(
+                garageScope, jobCard, "Job Card not found with id : " + jobCardId);
+
+        if (repository.existsByJobCardId(jobCardId)) {
+            return true;
+        }
+
+        Vehicle vehicle = jobCard.getVehicle();
+        if (vehicle == null || jobCard.getOdometerReading() == null) {
+            log.info("No inspection checklist for job card {}: vehicle or odometer missing", jobCardId);
+            return false;
+        }
+
+        boolean applicable = inspectionMasterRepository
+                .findApplicableInspectionMaster(
+                        vehicle.getBrand(),
+                        vehicle.getModel(),
+                        vehicle.getVariant(),
+                        vehicle.getFuelType(),
+                        vehicle.getTransmission(),
+                        jobCard.getOdometerReading().intValue())
+                .isPresent();
+
+        if (!applicable) {
+            log.info("No inspection master matches job card {}; inspection starts with an empty checklist", jobCardId);
+            return false;
+        }
+
+        loadInspectionTemplate(jobCardId);
+        return true;
+    }
+
     @Override
     public void loadInspectionTemplate(Long jobCardId) {
 

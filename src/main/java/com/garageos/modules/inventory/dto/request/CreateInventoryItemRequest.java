@@ -1,6 +1,7 @@
 package com.garageos.modules.inventory.dto.request;
 
 import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
@@ -31,4 +32,23 @@ public class CreateInventoryItemRequest {
     @DecimalMin("0")
     @Digits(integer = 9, fraction = 3)
     private BigDecimal reorderLevel;
+
+    /** Generate a GarageST Code 128 barcode for the new item (default true; false = "No barcode, common use"). */
+    private Boolean generateBarcode;
+
+    private Long supplierId;
+
+    @Size(max = 60)
+    private String rackLocation;
+
+    @Size(max = 60)
+    private String category;
+
+    /** Selling price per unit, in paise. */
+    @Min(0)
+    private Long sellingPriceMinor;
+
+    /** Initial unit cost (the cost of the opening stock), in paise. */
+    @Min(0)
+    private Long averageUnitCostMinor;
 }

@@ -3,6 +3,7 @@ package com.garageos.modules.estimate.controller;
 import com.garageos.core.api.response.ApiResponse;
 import com.garageos.core.api.response.ApiResponseUtil;
 import com.garageos.modules.estimate.dto.request.CreateEstimateRequest;
+import com.garageos.modules.estimate.dto.request.CreateSupplementaryEstimateRequest;
 import com.garageos.modules.estimate.dto.response.EstimateResponse;
 import com.garageos.modules.estimate.service.EstimateService;
 import jakarta.validation.Valid;
@@ -92,5 +93,40 @@ public class EstimateController {
                 "Estimate rejected successfully.",
                 service.rejectEstimate(id)
         );
+    }
+
+    /**
+     * Additional work after the original estimate was approved (V97). Same roles that may create estimates today;
+     * tenant scope, stage and "one open supplementary at a time" are enforced in the service.
+     */
+    @PreAuthorize("hasAnyRole('MANAGER', 'SERVICE_ADVISOR', 'OWNER')")
+    @PostMapping("/{id}/supplementary")
+    public ResponseEntity<ApiResponse<EstimateResponse>> createSupplementaryEstimate(
+            @PathVariable Long id,
+            @Valid @RequestBody CreateSupplementaryEstimateRequest request) {
+
+        return ApiResponseUtil.created(
+                "Supplementary estimate created successfully.",
+                service.createSupplementaryEstimate(id, request));
+    }
+
+    /** Version history of the job card this estimate belongs to (staff of the garage, or its own customer). */
+    @GetMapping("/{id}/history")
+    public ResponseEntity<ApiResponse<List<EstimateResponse>>> getEstimateHistory(
+            @PathVariable Long id) {
+
+        return ApiResponseUtil.success(
+                "Estimate history fetched successfully.",
+                service.getEstimateHistory(id));
+    }
+
+    /** Every estimate of a job card, oldest first (staff of the garage, or its own customer). */
+    @GetMapping("/job-card/{jobCardId}")
+    public ResponseEntity<ApiResponse<List<EstimateResponse>>> getEstimatesByJobCard(
+            @PathVariable Long jobCardId) {
+
+        return ApiResponseUtil.success(
+                "Estimates fetched successfully.",
+                service.getEstimatesByJobCard(jobCardId));
     }
 }

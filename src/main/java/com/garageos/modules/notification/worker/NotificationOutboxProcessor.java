@@ -2,6 +2,7 @@ package com.garageos.modules.notification.worker;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.garageos.core.enums.notification.DevicePlatform;
 import com.garageos.core.enums.notification.NotificationDeliveryStatus;
 import com.garageos.core.enums.notification.NotificationOutboxStatus;
 import com.garageos.core.enums.notification.NotificationPriority;
@@ -96,6 +97,9 @@ public class NotificationOutboxProcessor {
         }
 
         Map<String, Object> facts = parseFacts(outbox.getPayload());
+        // Record context for the template factory's customer wording (ids only, already on the outbox row).
+        facts.putIfAbsent(com.garageos.modules.notification.event.NotificationFacts.ENTITY_ID, outbox.getEntityId());
+        facts.putIfAbsent(com.garageos.modules.notification.event.NotificationFacts.JOB_CARD_ID, outbox.getJobCardId());
 
         List<NotificationRecipient> recipients = recipientResolver.resolve(
                 outbox.getEventType(), outbox.getGarageId(), facts);
@@ -266,13 +270,16 @@ public class NotificationOutboxProcessor {
             default -> "garagest_default";
         };
 
+        DevicePlatform platform = token.getPlatform();
         return new FcmSender.Message(
                 token.getToken(),
                 n.getTitle(),
                 n.getMessage(),
                 data,
                 priority == NotificationPriority.HIGH,
-                channel);
+                // Android channel ids only mean something to Android; iOS messages carry none.
+                platform == DevicePlatform.IOS ? null : channel,
+                platform);
     }
 
     private static void putIfNotNull(Map<String, String> map, String key, Object value) {

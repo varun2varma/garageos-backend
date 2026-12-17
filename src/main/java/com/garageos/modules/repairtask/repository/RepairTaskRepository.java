@@ -39,4 +39,22 @@ public interface RepairTaskRepository
             Long complaintId
     );
 
+    /** Since V97 a complaint can have one task per estimate (original + supplementary), so this is a list. */
+    List<RepairTask> findAllByJobCardIdAndComplaintId(
+            Long jobCardId,
+            Long complaintId
+    );
+
+    /** Whether this estimate already created a task for the complaint (supplementary approval idempotence). */
+    boolean existsByJobCardIdAndComplaintIdAndEstimateItemEstimateId(
+            Long jobCardId,
+            Long complaintId,
+            Long estimateId
+    );
+
+    /** Tasks that still count towards "repair complete": everything except CANCELLED. */
+    long countByJobCardIdAndStatusNot(
+            Long jobCardId,
+            RepairStatus status);
+
 }

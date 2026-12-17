@@ -29,5 +29,10 @@ public class ChatConversationResponse {
     private long unreadCount;
     private Long lastMessageId;
     private LocalDateTime lastMessageAt;
+    /**
+     * The newest message the CALLER has read in this conversation (their own read cursor, from chat_read_state), or
+     * null when they have never opened it. Lets the app place an "N new messages" divider after it. Additive.
+     */
+    private Long lastReadMessageId;
     private List<ParticipantResponse> participants;
 }

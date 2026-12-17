@@ -50,4 +50,17 @@ public class InvoiceResponse {
     private String placeOfSupplyState;
 
     private boolean taxSnapshot;
+
+    /** 1 for the first invoice of a job; a replacement after a cancellation counts up (V99). */
+    private Integer versionNumber;
+
+    /** The cancelled invoice this one replaces. */
+    private Long replacesInvoiceId;
+
+    private String cancelReason;
+
+    private java.time.LocalDateTime cancelledAt;
+
+    /** When this invoice (version) was issued: the persisted generated_at, a server-clock (UTC) instant. */
+    private java.time.LocalDateTime generatedAt;
 }

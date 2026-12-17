@@ -8,6 +8,7 @@ import com.garageos.core.util.EstimateNumberGenerator;
 import com.garageos.modules.customer.entity.Customer;
 import com.garageos.modules.customer.repository.CustomerRepository;
 import com.garageos.modules.estimate.dto.request.CreateEstimateRequest;
+import com.garageos.modules.estimate.dto.request.CreateSupplementaryEstimateRequest;
 import com.garageos.modules.estimate.dto.response.EstimateResponse;
 import com.garageos.modules.estimate.entity.Estimate;
 import com.garageos.modules.estimate.mapper.EstimateMapper;
@@ -23,7 +24,9 @@ import com.garageos.modules.inspectionfinding.repository.InspectionFindingReposi
 import com.garageos.modules.inspectionmaster.entity.InspectionMasterItem;
 import com.garageos.modules.jobcard.entity.JobCard;
 import com.garageos.modules.jobcard.repository.JobCardRepository;
+import com.garageos.modules.jobcard.service.JobCardWorkflowEventService;
 import com.garageos.modules.jobcard.validator.JobCardStatusValidator;
+import com.garageos.modules.estimateitem.tax.EstimateTotalsCalculator;
 import com.garageos.modules.repairtask.service.RepairTaskService;
 
 import lombok.RequiredArgsConstructor;
@@ -55,6 +58,37 @@ public class EstimateServiceImpl implements EstimateService {
     @Autowired(required = false)
     private com.garageos.modules.invoice.repository.InvoiceRepository invoiceRepository;
 
+    /** Revision history (V97). Field-injected and optional so existing constructor-built tests are unaffected. */
+    @Autowired(required = false)
+    private JobCardWorkflowEventService workflowEventService;
+
+    /** Totals of a copied revision. Field-injected and optional, like the collaborators above. */
+    @Autowired(required = false)
+    private EstimateTotalsCalculator totalsCalculator;
+
+    /** An estimate that is still being prepared or is waiting for the customer. */
+    static final java.util.Set<EstimateStatus> OPEN_STATUSES = java.util.EnumSet.of(
+            EstimateStatus.DRAFT,
+            EstimateStatus.SENT_FOR_APPROVAL,
+            EstimateStatus.WAITING_FOR_APPROVAL);
+
+    /**
+     * Job stages in which additional (supplementary) work may be estimated: after the original estimate was approved
+     * and before the job is invoiced.
+     */
+    static final java.util.Set<JobCardStatus> SUPPLEMENTARY_STAGES = java.util.EnumSet.of(
+            JobCardStatus.REPAIR_PENDING,
+            JobCardStatus.REPAIR_IN_PROGRESS,
+            JobCardStatus.REPAIR_COMPLETED,
+            JobCardStatus.QUALITY_CHECK,
+            JobCardStatus.READY_FOR_INVOICE);
+
+    /** Stages an approved supplementary estimate sends back to repair (its new work has not been done yet). */
+    private static final java.util.Set<JobCardStatus> BACK_TO_REPAIR_ON_SUPPLEMENTARY = java.util.EnumSet.of(
+            JobCardStatus.REPAIR_COMPLETED,
+            JobCardStatus.QUALITY_CHECK,
+            JobCardStatus.READY_FOR_INVOICE);
+
     private final EstimateRepository estimateRepository;
     private final JobCardRepository jobCardRepository;
     private final EstimateMapper estimateMapper;
@@ -73,6 +107,8 @@ public class EstimateServiceImpl implements EstimateService {
                         new ResourceNotFoundException(
                                 "Job Card not found with id : "
                                         + request.getJobCardId()));
+
+        requireNoActivePrimaryEstimate(jobCard);
 
         Long garageId = jobCard.getGarage().getId();
 
@@ -257,6 +293,16 @@ public class EstimateServiceImpl implements EstimateService {
 
         estimate = estimateRepository.save(estimate);
 
+        // Sending a supplementary estimate to the customer: the job card does not change stage (its repair / QC
+        // continues), the customer is notified that additional work needs their decision.
+        if (estimate.isSupplementary()) {
+            NotificationEvents.publishJobCardEvent(notificationEventPublisher,
+                    NotificationEventType.ESTIMATE_READY_FOR_APPROVAL, jobCard, estimate.getId(),
+                    System.currentTimeMillis());
+            recordEvent(jobCard, WorkflowEventAction.SUPPLEMENTARY_ESTIMATE_SENT, jobCard.getStatus(),
+                    jobCard.getStatus(), estimate.getRevisionReason(), estimate.getId());
+        }
+
         return estimateMapper.toResponse(estimate);
     }
 
@@ -274,6 +320,13 @@ public class EstimateServiceImpl implements EstimateService {
         requireStaffAccess(estimate.getJobCard(), "Estimate not found with id : " + id);
 
         requireNotFinal(estimate);
+
+        // A revision replaced (superseded) the version before it; deleting it would leave the job with no usable
+        // estimate. Edit it instead.
+        if (estimate.getEstimateType() == EstimateType.REVISION) {
+            throw new BusinessException(
+                    "An estimate revision cannot be deleted. Edit its items instead.");
+        }
 
         estimateRepository.delete(estimate);
     }
@@ -305,6 +358,11 @@ public class EstimateServiceImpl implements EstimateService {
         if (estimate.getStatus() == EstimateStatus.APPROVED) {
             throw new BusinessException(
                     "This estimate has already been approved and can no longer be changed.");
+        }
+
+        if (estimate.getStatus() == EstimateStatus.SUPERSEDED) {
+            throw new BusinessException(
+                    "This estimate has been replaced by a newer revision and can no longer be changed.");
         }
 
         if (invoiceRepository != null && invoiceRepository.existsByEstimateId(estimate.getId())) {
@@ -380,6 +438,15 @@ public class EstimateServiceImpl implements EstimateService {
                     "Estimate is already approved.");
         }
 
+        if (estimate.getStatus() == EstimateStatus.SUPERSEDED) {
+            throw new BusinessException(
+                    "This estimate has been replaced by a newer revision. Please review the latest estimate.");
+        }
+
+        if (estimate.isSupplementary()) {
+            return decideSupplementary(estimate);
+        }
+
         estimate.setStatus(EstimateStatus.APPROVED);
 
         repairTaskService.createRepairTasks(estimate);
@@ -422,6 +489,24 @@ public class EstimateServiceImpl implements EstimateService {
         if (estimate.getStatus() == EstimateStatus.REJECTED) {
             throw new BusinessException(
                     "Estimate is already rejected.");
+        }
+
+        // An approved estimate is the agreed price behind the repair tasks (and possibly an invoice): it can never be
+        // turned into a rejection afterwards. Additional work goes through a supplementary estimate instead.
+        if (estimate.getStatus() == EstimateStatus.APPROVED) {
+            throw new BusinessException(
+                    "This estimate has already been approved and can no longer be rejected.");
+        }
+
+        if (estimate.getStatus() == EstimateStatus.SUPERSEDED) {
+            throw new BusinessException(
+                    "This estimate has been replaced by a newer revision. Please review the latest estimate.");
+        }
+
+        if (estimate.isSupplementary()) {
+            recordEvent(estimate.getJobCard(), WorkflowEventAction.SUPPLEMENTARY_ESTIMATE_DECLINED,
+                    estimate.getJobCard().getStatus(), estimate.getJobCard().getStatus(),
+                    "Customer declined the additional work.", estimate.getId());
         }
 
         estimate.setStatus(EstimateStatus.REJECTED);
@@ -471,6 +556,8 @@ public class EstimateServiceImpl implements EstimateService {
          * The service advisor adds Labour / Parts
          * complaint-by-complaint.
          */
+
+        requireNoActivePrimaryEstimate(jobCard);
 
         Long garageId = jobCard.getGarage().getId();
 
@@ -674,5 +761,287 @@ public class EstimateServiceImpl implements EstimateService {
                     return estimateMapper.toResponse(estimate);
                 })
                 .orElse(null);
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Revisions and supplementary estimates (V97)
+    // ---------------------------------------------------------------------------------------------------------
+
+    /**
+     * A job card has exactly one primary estimate at a time. A second ORIGINAL would silently fork the agreed price
+     * (and broke every single-estimate lookup with a 500), so it is refused; the named alternatives are editing the
+     * draft, an estimate revision (before approval) or a supplementary estimate (after approval).
+     */
+    private void requireNoActivePrimaryEstimate(JobCard jobCard) {
+
+        for (Estimate existing : estimateRepository.findByJobCardIdOrderByIdAsc(jobCard.getId())) {
+            if (!existing.isSupplementary() && existing.getStatus() != EstimateStatus.SUPERSEDED) {
+                throw new BusinessException(
+                        "This job card already has an estimate (" + existing.getEstimateNumber() + "). "
+                                + "Edit it, request an estimate revision before approval, or create a supplementary "
+                                + "estimate for additional work after approval.",
+                        "ESTIMATE_ALREADY_EXISTS");
+            }
+        }
+    }
+
+    /**
+     * Customer decision on a supplementary estimate, line by line (the existing selection model): the lines the
+     * customer kept become repair work; the lines they removed never do. Approving with nothing kept is a decline.
+     * The approved original is never touched.
+     */
+    private EstimateResponse decideSupplementary(Estimate estimate) {
+
+        if (estimate.getStatus() == EstimateStatus.REJECTED) {
+            throw new BusinessException("This additional work was already declined.");
+        }
+
+        JobCard jobCard = estimate.getJobCard();
+        JobCardStatus from = jobCard.getStatus();
+
+        if (!SUPPLEMENTARY_STAGES.contains(from)) {
+            throw new BusinessException(
+                    "This additional work can no longer be approved: the job is " + from + ".");
+        }
+
+        List<EstimateItem> items = estimateItemRepository.findByEstimateId(estimate.getId());
+
+        boolean anyKept = items.stream().anyMatch(item -> Boolean.TRUE.equals(item.getSelected()));
+
+        if (!anyKept) {
+            estimate.setStatus(EstimateStatus.REJECTED);
+            recordEvent(jobCard, WorkflowEventAction.SUPPLEMENTARY_ESTIMATE_DECLINED, from, from,
+                    "Customer declined every line of the additional work.", estimate.getId());
+            NotificationEvents.publishJobCardEvent(notificationEventPublisher,
+                    NotificationEventType.ESTIMATE_REJECTED, jobCard, estimate.getId(),
+                    System.currentTimeMillis());
+            return estimateMapper.toResponse(estimateRepository.save(estimate));
+        }
+
+        estimate.setStatus(EstimateStatus.APPROVED);
+
+        // Only the kept lines become work (createRepairTasks skips deselected lines).
+        repairTaskService.createRepairTasks(estimate);
+
+        JobCardStatus to = from;
+
+        if (BACK_TO_REPAIR_ON_SUPPLEMENTARY.contains(from)) {
+            statusValidator.validateRollback(from, JobCardStatus.REPAIR_PENDING);
+            jobCard.setStatus(JobCardStatus.REPAIR_PENDING);
+            jobCardRepository.save(jobCard);
+            to = JobCardStatus.REPAIR_PENDING;
+        }
+
+        recordEvent(jobCard, WorkflowEventAction.SUPPLEMENTARY_ESTIMATE_APPROVED, from, to,
+                estimate.getRevisionReason(), estimate.getId());
+
+        NotificationEvents.publishJobCardEvent(notificationEventPublisher,
+                NotificationEventType.ESTIMATE_APPROVED, jobCard, estimate.getId(),
+                System.currentTimeMillis());
+
+        return estimateMapper.toResponse(estimateRepository.save(estimate));
+    }
+
+    @Override
+    @Transactional
+    public EstimateResponse createSupplementaryEstimate(Long estimateId, CreateSupplementaryEstimateRequest request) {
+
+        requireEstimateEditorRole();
+
+        Estimate anchor = estimateRepository.findById(estimateId)
+                .orElseThrow(() -> new ResourceNotFoundException("Estimate not found with id : " + estimateId));
+
+        JobCard jobCard = anchor.getJobCard();
+
+        requireStaffAccess(jobCard, "Estimate not found with id : " + estimateId);
+
+        String reason = request == null || request.getReason() == null ? "" : request.getReason().trim();
+        if (reason.isEmpty()) {
+            throw new BusinessException("Enter the reason for the additional work.");
+        }
+
+        // Always hangs off the job's approved primary estimate (never off another supplementary).
+        Estimate parent = estimateRepository.findByJobCardIdForUpdate(jobCard.getId())
+                .orElseThrow(() -> new ResourceNotFoundException("Estimate not found with id : " + estimateId));
+
+        if (parent.getStatus() != EstimateStatus.APPROVED) {
+            throw new BusinessException(
+                    "Additional work can only be added after the estimate is approved. Until then, edit the "
+                            + "estimate or request an estimate revision.");
+        }
+
+        if (!SUPPLEMENTARY_STAGES.contains(jobCard.getStatus())) {
+            throw new BusinessException(
+                    "Additional work can only be estimated while the job is in repair or quality check, before "
+                            + "it is invoiced (the job is " + jobCard.getStatus() + ").");
+        }
+
+        List<Estimate> open = estimateRepository.findByJobCardIdAndEstimateTypeAndStatusInOrderByIdAsc(
+                jobCard.getId(), EstimateType.SUPPLEMENTARY, OPEN_STATUSES);
+
+        if (!open.isEmpty()) {
+            throw new BusinessException(
+                    "Supplementary estimate " + open.get(0).getEstimateNumber() + " is already open for this job. "
+                            + "Send it to the customer or delete it before starting another.",
+                    "SUPPLEMENTARY_ALREADY_OPEN");
+        }
+
+        long previous = estimateRepository.countByJobCardIdAndEstimateType(jobCard.getId(), EstimateType.SUPPLEMENTARY);
+
+        Estimate supplementary = new Estimate();
+        supplementary.setJobCard(jobCard);
+        supplementary.setEstimateNumber(nextEstimateNumber(jobCard));
+        supplementary.setStatus(EstimateStatus.DRAFT);
+        supplementary.setEstimateType(EstimateType.SUPPLEMENTARY);
+        supplementary.setParentEstimateId(parent.getId());
+        supplementary.setRevisionNumber((int) previous + 1);
+        supplementary.setRevisionReason(reason);
+        supplementary.setRemarks(request.getRemarks());
+        supplementary.setGeneratedByUserId(com.garageos.core.security.CurrentActor.userIdOrNull());
+        supplementary.setSubtotal(BigDecimal.ZERO);
+        supplementary.setDiscount(BigDecimal.ZERO);
+        supplementary.setGst(BigDecimal.ZERO);
+        supplementary.setGrandTotal(BigDecimal.ZERO);
+
+        supplementary = estimateRepository.save(supplementary);
+
+        recordEvent(jobCard, WorkflowEventAction.SUPPLEMENTARY_ESTIMATE_CREATED, jobCard.getStatus(),
+                jobCard.getStatus(), reason, supplementary.getId());
+
+        return estimateMapper.toResponse(supplementary);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<EstimateResponse> getEstimateHistory(Long estimateId) {
+
+        Estimate estimate = estimateRepository.findById(estimateId)
+                .orElseThrow(() -> new ResourceNotFoundException("Estimate not found with id : " + estimateId));
+
+        requireAccessible(estimate);
+
+        return estimateRepository.findByJobCardIdOrderByIdAsc(estimate.getJobCard().getId())
+                .stream()
+                .map(estimateMapper::toResponse)
+                .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<EstimateResponse> getEstimatesByJobCard(Long jobCardId) {
+
+        JobCard jobCard = jobCardRepository.findById(jobCardId)
+                .orElseThrow(() -> new ResourceNotFoundException("Job Card not found with id : " + jobCardId));
+
+        com.garageos.core.security.GarageScope.requireJobCardRead(
+                garageScope, jobCard, "Job Card not found with id : " + jobCardId);
+
+        return estimateRepository.findByJobCardIdOrderByIdAsc(jobCardId)
+                .stream()
+                .map(estimateMapper::toResponse)
+                .toList();
+    }
+
+    /**
+     * Replaces the job's not-yet-approved primary estimate with a new REVISION: every line is copied (the customer
+     * decides again, so every copied line starts selected), the old version becomes SUPERSEDED and stays as history.
+     * The job card stage is the caller's responsibility (JobRevisionService).
+     */
+    @Override
+    @Transactional
+    public EstimateResponse reviseEstimate(JobCard jobCard, String reason) {
+
+        requireEstimateEditorRole();
+
+        Estimate current = estimateRepository.findByJobCardIdForUpdate(jobCard.getId())
+                .orElseThrow(() -> new BusinessException("This job card has no estimate to revise yet."));
+
+        if (current.getStatus() == EstimateStatus.APPROVED) {
+            throw new BusinessException(
+                    "The estimate is already approved and cannot be revised. Create a supplementary estimate for "
+                            + "additional work instead.");
+        }
+
+        if (current.getStatus() == EstimateStatus.SUPERSEDED) {
+            throw new BusinessException("This estimate has already been replaced by a newer revision.");
+        }
+
+        Estimate revision = new Estimate();
+        revision.setJobCard(jobCard);
+        revision.setEstimateNumber(nextEstimateNumber(jobCard));
+        revision.setStatus(EstimateStatus.DRAFT);
+        revision.setEstimateType(EstimateType.REVISION);
+        revision.setParentEstimateId(current.getId());
+        revision.setRevisionNumber((current.getRevisionNumber() == null ? 0 : current.getRevisionNumber()) + 1);
+        revision.setRevisionReason(reason);
+        revision.setRemarks(current.getRemarks());
+        revision.setGeneratedByUserId(com.garageos.core.security.CurrentActor.userIdOrNull());
+        revision.setSubtotal(current.getSubtotal() == null ? BigDecimal.ZERO : current.getSubtotal());
+        revision.setDiscount(current.getDiscount() == null ? BigDecimal.ZERO : current.getDiscount());
+        revision.setGst(current.getGst() == null ? BigDecimal.ZERO : current.getGst());
+        revision.setGrandTotal(current.getGrandTotal() == null ? BigDecimal.ZERO : current.getGrandTotal());
+
+        revision = estimateRepository.save(revision);
+
+        List<EstimateItem> copies = new ArrayList<>();
+        for (EstimateItem line : estimateItemRepository.findByEstimateId(current.getId())) {
+            copies.add(copyLine(line, revision));
+        }
+        estimateItemRepository.saveAll(copies);
+
+        current.setStatus(EstimateStatus.SUPERSEDED);
+        estimateRepository.save(current);
+
+        if (totalsCalculator != null && !copies.isEmpty()) {
+            totalsCalculator.recalculate(revision);
+        }
+        // Not sent yet: the garage edits the revision and sends it (PUT /estimates/{id}) like the first version.
+        revision.setStatus(EstimateStatus.DRAFT);
+        revision = estimateRepository.save(revision);
+
+        return estimateMapper.toResponse(revision);
+    }
+
+    private static EstimateItem copyLine(EstimateItem line, Estimate target) {
+
+        EstimateItem copy = new EstimateItem();
+        copy.setEstimate(target);
+        copy.setComplaint(line.getComplaint());
+        copy.setInspectionFinding(line.getInspectionFinding());
+        copy.setItemType(line.getItemType());
+        copy.setDescription(line.getDescription());
+        copy.setQuantity(line.getQuantity());
+        copy.setUnitPrice(line.getUnitPrice());
+        copy.setTotalPrice(line.getTotalPrice());
+        copy.setSelected(Boolean.TRUE);
+        copy.setCatalogItemId(line.getCatalogItemId());
+        copy.setGarageId(line.getGarageId());
+        copy.setUnit(line.getUnit());
+        copy.setEntrySource(line.getEntrySource());
+        copy.setReviewStatus(line.getReviewStatus());
+        copy.setCreatedByUserId(line.getCreatedByUserId());
+        copy.setManualNote(line.getManualNote());
+        copy.setHsnSacCode(line.getHsnSacCode());
+        copy.setTaxRuleCode(line.getTaxRuleCode());
+        copy.setGstRatePercent(line.getGstRatePercent());
+        return copy;
+    }
+
+    private String nextEstimateNumber(JobCard jobCard) {
+
+        Optional<Estimate> latest = estimateRepository
+                .findTopByJobCardGarageIdOrderByIdDesc(jobCard.getGarage().getId());
+
+        return EstimateNumberGenerator.generate(
+                jobCard.getGarage().getGarageCode(),
+                latest.map(Estimate::getEstimateNumber).orElse(null));
+    }
+
+    private void recordEvent(JobCard jobCard, WorkflowEventAction action, JobCardStatus from, JobCardStatus to,
+                             String reason, Long estimateId) {
+
+        if (workflowEventService != null && jobCard != null) {
+            workflowEventService.record(jobCard, action, from, to, reason, "ESTIMATE", estimateId);
+        }
     }
 }

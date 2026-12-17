@@ -94,6 +94,7 @@ public class OwnerDashboardReadRepositoryImpl
                         WHERE i.estimate.jobCard.garage.id IN :garageIds
                         AND i.generatedAt >= :rangeStart
                         AND i.generatedAt < :rangeEnd
+                        AND i.invoiceStatus <> com.garageos.core.enums.InvoiceStatus.CANCELLED
                         """, BigDecimal.class)
                         .setParameter("garageIds", garageIds)
                         .setParameter("rangeStart", rangeStart)

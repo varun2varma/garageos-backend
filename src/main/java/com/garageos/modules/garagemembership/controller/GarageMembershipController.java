@@ -27,14 +27,20 @@ public class GarageMembershipController {
 
     private final GarageMembershipRepository membershipRepository;
 
-    /** The current user's own ACTIVE memberships - drives a multi-garage Owner's garage switcher. */
+    /**
+     * The current user's own ACTIVE memberships - drives a multi-garage Owner's garage switcher.
+     * With {@code includePending=true} the caller's PENDING join requests are included too, so the app can route a
+     * staff applicant who is still waiting for approval to the pending screen instead of treating them as a customer.
+     * The default (false) keeps the original ACTIVE-only response for every existing caller.
+     */
     @GetMapping("/my")
     public ResponseEntity<ApiResponse<List<GarageMembershipResponse>>> getMyMemberships(
-            @AuthenticationPrincipal GarageUserPrincipal principal) {
+            @AuthenticationPrincipal GarageUserPrincipal principal,
+            @RequestParam(defaultValue = "false") boolean includePending) {
 
         return ApiResponseUtil.success(
                 "Memberships fetched successfully.",
-                service.getMyMemberships(principal.getId())
+                service.getMyMemberships(principal.getId(), includePending)
         );
     }
 

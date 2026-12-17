@@ -424,7 +424,10 @@ public class JobCardServiceImpl implements JobCardService {
                 NotificationEventType.INSPECTION_STARTED, jobCard, "1");
 
         jobCardRepository.save(jobCard);
-        inspectionFindingService.loadInspectionTemplate(jobCard.getId());
+        // A vehicle with no matching inspection master (e.g. entered manually) still starts its inspection, with an
+        // empty checklist; previously the missing master failed and rolled back the whole start, leaving the job
+        // card stuck in OPEN.
+        inspectionFindingService.loadInspectionTemplateIfAvailable(jobCard.getId());
         return jobCardMapper.toResponse(jobCard);
     }
     @Override
@@ -594,7 +597,8 @@ public class JobCardServiceImpl implements JobCardService {
 
         if (!alreadyComplete) {
 
-            long total = repairTaskRepository.countByJobCardId(jobCard.getId());
+            // CANCELLED tasks never count towards "repair complete".
+            long total = repairTaskRepository.countByJobCardIdAndStatusNot(jobCard.getId(), RepairStatus.CANCELLED);
 
             long completed = repairTaskRepository.countByJobCardIdAndStatus(
                     jobCard.getId(),

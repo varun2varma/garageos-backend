@@ -22,4 +22,14 @@ public class CustomerEstimateResponse {
 
     private BigDecimal grandTotal;
 
+    /** ORIGINAL, REVISION or SUPPLEMENTARY (V97): the app labels supplementary estimates as additional work. */
+    private com.garageos.core.enums.EstimateType estimateType;
+
+    private Long parentEstimateId;
+
+    private Integer revisionNumber;
+
+    /** Why the additional work / revision was raised. */
+    private String revisionReason;
+
 }

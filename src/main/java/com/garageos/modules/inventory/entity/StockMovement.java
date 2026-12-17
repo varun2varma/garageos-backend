@@ -2,6 +2,7 @@ package com.garageos.modules.inventory.entity;
 
 import com.garageos.core.audit.BaseEntity;
 import com.garageos.core.enums.inventory.StockMovementType;
+import com.garageos.core.enums.inventory.StockReferenceType;
 import jakarta.persistence.*;
 import lombok.AccessLevel;
 import lombok.Getter;
@@ -47,4 +48,16 @@ public class StockMovement extends BaseEntity {
 
     @Column(name = "performed_by_user_id")
     Long performedByUserId;
+
+    /** Why the movement happened (V91); null for movements written before V91. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "reference_type", length = 20)
+    StockReferenceType referenceType;
+
+    /** Id of the receipt line / job usage the movement belongs to, when any. */
+    @Column(name = "reference_id")
+    Long referenceId;
+
+    @Column(name = "unit_cost_snapshot_minor")
+    Long unitCostSnapshotMinor;
 }

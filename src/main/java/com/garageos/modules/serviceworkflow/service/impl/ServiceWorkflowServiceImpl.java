@@ -541,6 +541,10 @@ public class ServiceWorkflowServiceImpl
         List<RepairTaskResponse> repairTasks =
                 repairTaskService.getRepairTasks(jobCard.getId());
 
+        List<EstimateResponse> estimates = estimate == null
+                ? List.of()
+                : estimateService.getEstimatesByJobCard(jobCard.getId());
+
         InvoiceResponse invoice =
                 invoiceService.getInvoiceByJobCard(jobCard.getId());
 
@@ -553,6 +557,7 @@ public class ServiceWorkflowServiceImpl
                 .inspections(inspections)
                 .estimate(estimate)
                 .estimateItems(estimateItems)
+                .estimates(estimates)
                 .repairTasks(repairTasks)
                 .invoice(invoice)
                 .build();
